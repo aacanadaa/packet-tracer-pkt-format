@@ -303,10 +303,15 @@ def test_grade_stops_at_end_dynamic_mode_vlan_svi_and_ios_extractors() -> None:
             "<LINE>interface FastEthernet0/2</LINE>"
             "<LINE> switchport mode trunk</LINE>"
             "<LINE>interface FastEthernet0/3</LINE>"
+            "<LINE>interface Vlan1</LINE>"
+            "<LINE> ip address 10.1.1.1 255.255.255.0</LINE>"
             "<LINE>interface Vlan10</LINE>"
             "<LINE> ip address 10.10.10.1 255.255.255.0</LINE>"
+            "<LINE> no shutdown</LINE>"
             "<LINE>interface Vlan20</LINE>"
             "<LINE> ip address 10.20.20.1 255.255.255.0</LINE>"
+            "<LINE>interface Vlan30</LINE>"
+            "<LINE> ip address 10.30.30.1 255.255.255.0</LINE>"
             "<LINE> shutdown</LINE>"
             "<LINE>router ospf 1</LINE>"
             "<LINE> router-id 1.1.1.1</LINE>"
@@ -339,10 +344,70 @@ def test_grade_stops_at_end_dynamic_mode_vlan_svi_and_ios_extractors() -> None:
     assert f["BGP/Log Neighbor Changes"] == "1"
     assert f["BGP/Synchronization"] == "0"
     assert f["Ports/FastEthernet0/1/Dynamic Mode"] == "3"
+    assert f["Ports/FastEthernet0/1/Port Mode"] == "1"
     assert f["Ports/FastEthernet0/2/Dynamic Mode"] == "2"
+    assert f["Ports/FastEthernet0/2/Port Mode"] == "0"
     assert f["Ports/FastEthernet0/3/Dynamic Mode"] == "1"
+    assert f["Ports/FastEthernet0/3/Port Mode"] == "1"
+    assert f["Ports/Vlan1/Port Up"] == "1"
     assert f["Ports/Vlan10/Port Up"] == "1"
     assert f["Ports/Vlan20/Port Up"] == "0"
+    assert f["Ports/Vlan30/Port Up"] == "0"
+
+
+def test_scoring_server_default_gateway_does_not_clobber_dhcp_pool() -> None:
+    shapes = json.loads(gzip.decompress((TOOLS / "device_shapes.json").read_bytes()).decode("utf-8"))
+    spec = [
+        {
+            "name": "SRV1",
+            "model": "Server-PT",
+            "overrides": {
+                "Ports/FastEthernet0/IP Address": "10.10.30.10",
+                "Ports/FastEthernet0/Subnet Mask": "255.255.255.0",
+                "Default Gateway": "10.10.30.1",
+            },
+        }
+    ]
+    _, comp_xml = scoring.from_shapes(spec, shapes=shapes)
+    root = ET.fromstring(comp_xml).find("NODE")
+    assert root is not None
+    checked_paths: list[str] = []
+
+    def walk(n: ET.Element, p: str = "") -> None:
+        cid = n.findtext("ID") or n.findtext("NAME") or ""
+        np = f"{p}/{cid}" if p else cid
+        ch = [c for c in n if c.tag == "NODE"]
+        nm = n.find("NAME")
+        if not ch and nm is not None and nm.get("checkType", "0") != "0":
+            checked_paths.append(np)
+        for c in ch:
+            walk(c, np)
+
+    walk(root)
+    assert "Network/SRV1/Default Gateway" in checked_paths
+    assert not any("DHCP Server List" in p for p in checked_paths)
+
+
+def test_grade_switch_port_down_when_peer_port_shutdown() -> None:
+    xml = (
+        "<PACKETTRACER5><VERSION>9.0.1.0858</VERSION><NETWORK><DEVICES>"
+        "<DEVICE><ENGINE><NAME>SW1</NAME><SAVE_REF_ID>save-ref-id:1</SAVE_REF_ID>"
+        "<TYPE model=\"3650-24PS\">multilayerswitch</TYPE><POWER>true</POWER>"
+        "<RUNNINGCONFIG><LINE>hostname SW1</LINE>"
+        "<LINE>interface GigabitEthernet1/0/1</LINE><LINE>end</LINE></RUNNINGCONFIG></ENGINE></DEVICE>"
+        "<DEVICE><ENGINE><NAME>R1</NAME><SAVE_REF_ID>save-ref-id:2</SAVE_REF_ID>"
+        "<TYPE model=\"2911\">router</TYPE><POWER>true</POWER>"
+        "<RUNNINGCONFIG><LINE>hostname R1</LINE>"
+        "<LINE>interface GigabitEthernet0/0</LINE><LINE> shutdown</LINE><LINE>end</LINE></RUNNINGCONFIG></ENGINE></DEVICE>"
+        "</DEVICES><LINKS><LINK><TYPE>eCopper</TYPE><CABLE>"
+        "<FROM>save-ref-id:1</FROM><PORT>GigabitEthernet1/0/1</PORT>"
+        "<TO>save-ref-id:2</TO><PORT>GigabitEthernet0/0</PORT>"
+        "</CABLE></LINK></LINKS></NETWORK></PACKETTRACER5>"
+    ).encode("utf-8")
+    lab = Lab.from_bytes(xml)
+    assert lab.network is not None
+    states = _extract_network_state(lab.network)
+    assert states["SW1"].flat_props["Ports/GigabitEthernet1/0/1/Port Up"] == "0"
 
 
 def test_grade_explicit_comparisons_with_components_category() -> None:

@@ -48,23 +48,28 @@ Empirical findings, root causes, and preventive checks established against **Cis
 
 ---
 
-## 5. Switchport `Dynamic Mode` Enum (`1` / `2` / `3`)
+## 5. Switchport `Dynamic Mode` (`1` / `2` / `3`) and `Port Mode` (`0` / `1`)
 
 * **Observed grading values in PT 9.0.1:**
-  * `"1"` — dynamic auto (unconfigured switch Ethernet port default).
-  * `"2"` — static trunk (`switchport mode trunk`).
-  * `"3"` — static access (`switchport mode access`).
-* **Fix:** Updated both `tools/scoring.derive_values()` and `pkt_core.grade` to emit `"1"`/`"2"`/`"3"` (replacing earlier `0`/`1` assumptions).
+  * `Dynamic Mode`:
+    * `"1"` — dynamic auto (unconfigured switch Ethernet port default).
+    * `"2"` — static trunk (`switchport mode trunk`).
+    * `"3"` — static access (`switchport mode access`).
+  * `Port Mode`:
+    * `"0"` — trunk (`switchport mode trunk`).
+    * `"1"` — access / default switchport (`switchport mode access` or unconfigured switch Ethernet port).
+* **Fix:** Updated both `tools/scoring.derive_values()` and `pkt_core.grade` (including `_derive_rubric_checks`) to emit `"1"`/`"2"`/`"3"` for `Dynamic Mode` and `"0"`/`"1"` for `Port Mode` (earlier code had `Port Mode` inverted). Also guarded `tools/scoring._retarget()` so top-level keys (`Power`, `Default Gateway`, `DNS Server`) never collide with `Server-PT` `DHCP Server List/.../serverPool` nodes.
 
 ---
 
-## 6. `<RUNNINGCONFIG>` Stops Parsing at `<LINE>end</LINE>` & SVI `Port Up` Parity
+## 6. `<RUNNINGCONFIG>` Stops Parsing at `<LINE>end</LINE>`, SVI `Port Up`, & Peer Link State
 
 * **Symptom:** IOS lines appended after `<LINE>end</LINE>` inside `<RUNNINGCONFIG>` (for example, scripted `router bgp ...` blocks appended below `end`) are ignored by Packet Tracer's IOS config loader, causing runtime and grading failures in PT 9.0.1 while naive full-config scans still match them.
-* **SVI observation:** In live PT 9.0.1, a switch SVI (`interface VlanN`) with an IP address configured and no `shutdown` evaluates `Port Up` as `"1"` (`Correct`) even without an explicit `no shutdown` line.
+* **SVI & operational link observations:**
+  * In live PT 9.0.1, `Vlan1` with an IP address and no `shutdown` evaluates `Port Up` as `"1"` (`Correct`) even without an explicit `no shutdown`, whereas non-default SVIs (`Vlan10`, etc.) require both an explicit `no shutdown` and the VLAN present in `<VLANS>` to come up (`Port Up == "1"`).
+  * A cabled switch port whose peer port is `shutdown` (or whose peer device is unpowered) evaluates operational `Port Up` as `"0"` in PT 9.0.1.
 * **Fix & Safeguard:**
-  * Both `tools/scoring.derive_values()` and `pkt_core.grade` stop parsing `<RUNNINGCONFIG>` when encountering `end`.
-  * `pkt_core.grade` also treats `Vlan*` SVIs with an IP and no `shutdown` as up (`Port Up == "1"`), and extracts additional IOS/security/routing items (`Service Password Encryption`, `AAA/New-model`, `NTP/*`, `SSH Server/SSH Server Version`, `OSPF/*/Router ID`, `OSPF/*/Auto Cost`, `BGP/*`, `VTP/Domain Name`, `STP/RSTP`).
+  * Both `tools/scoring.derive_values()` and `pkt_core.grade` stop parsing `<RUNNINGCONFIG>` when encountering `end`, extract additional IOS/security/routing items (`Service Password Encryption`, `AAA/New-model`, `NTP/*`, `SSH Server/SSH Server Version`, `OSPF/*/Router ID`, `OSPF/*/Auto Cost`, `BGP/*`, `VTP/Domain Name`, `STP/RSTP`, `Routes/IP Routing`, `Access VLAN`), treat `Vlan1` with an IP and no `shutdown` as up while requiring explicit `no shutdown` on non-default SVIs (`Vlan2+`), and propagate peer-shutdown / peer-unpowered `Port Up = "0"` onto cabled switch ports.
   * `pkt_core.audit.validate_lab()` emits a `fail` finding (**`config-after-end`**) if any non-blank, non-`!` `<LINE>` follows `end` in `<RUNNINGCONFIG>`.
 
 ---
