@@ -197,15 +197,18 @@ def derive_values(answer_xml):
         rc = re.search(r"<RUNNINGCONFIG>(.*?)</RUNNINGCONFIG>", blk, re.S)
         if rc:
             cur_iface = None
+            cur_bgp = False
             iface_ip_seen = set()
             iface_shut = {}
             iface_no_shut = set()
             for raw_line in re.findall(r"<LINE>(.*?)</LINE>", rc.group(1), re.S):
                 line = _unescape_line(raw_line)
                 stripped = line.strip()
+                low_s = stripped.lower()
                 if not line.startswith(" "):
                     cur_iface = None
-                    if stripped.lower() == "end":
+                    cur_bgp = False
+                    if low_s == "end":
                         break
                     mh = re.match(r"hostname\s+(\S+)$", stripped, re.I)
                     if mh:
@@ -215,6 +218,46 @@ def derive_values(answer_xml):
                     if mi:
                         cur_iface = _canonical_iface(mi.group(1))
                         continue
+                    if low_s == "service password-encryption":
+                        vals["Service Password Encryption"] = "1"
+                        continue
+                    if low_s == "aaa new-model":
+                        vals["AAA/New-model"] = "1"
+                        continue
+                    if low_s == "ntp authenticate":
+                        vals["NTP/NTP Authenticate"] = "1"
+                        continue
+                    if low_s == "ntp update-calendar":
+                        vals["NTP/Update Calendar"] = "1"
+                        continue
+                    mssh = re.match(r"ip\s+ssh\s+version\s+(\S+)$", stripped, re.I)
+                    if mssh:
+                        vals["SSH Server/SSH Server Version"] = mssh.group(1)
+                        continue
+                    mvtp = re.match(r"vtp\s+domain\s+(\S+)$", stripped, re.I)
+                    if mvtp:
+                        vals["VTP/Domain Name"] = mvtp.group(1)
+                        continue
+                    if low_s == "spanning-tree mode rapid-pvst":
+                        vals["STP/RSTP"] = "1"
+                        continue
+                    if low_s == "ip routing":
+                        vals["Routes/IP Routing"] = "1"
+                        continue
+                    mbgp = re.match(r"router\s+bgp\s+(\d+)$", stripped, re.I)
+                    if mbgp:
+                        cur_bgp = True
+                        vals["BGP/Autonomous System"] = mbgp.group(1)
+                        continue
+                    continue
+                if cur_bgp:
+                    mrid = re.match(r"(?:bgp\s+)?router-id\s+(\S+)$", stripped, re.I)
+                    if mrid:
+                        vals["BGP/Router ID"] = mrid.group(1)
+                    elif low_s == "bgp log-neighbor-changes":
+                        vals["BGP/Log Neighbor Changes"] = "1"
+                    elif low_s == "no synchronization":
+                        vals["BGP/Synchronization"] = "0"
                     continue
                 if cur_iface is None:
                     continue
@@ -224,24 +267,33 @@ def derive_values(answer_xml):
                     vals[f"Ports/{cur_iface}/Subnet Mask"] = ma.group(2)
                     iface_ip_seen.add(cur_iface)
                     continue
-                if stripped.lower() == "no shutdown":
+                if low_s == "no shutdown":
                     iface_no_shut.add(cur_iface)
                     iface_shut[cur_iface] = False
                     continue
-                if stripped.lower() == "shutdown":
+                if low_s == "shutdown":
                     iface_shut[cur_iface] = True
+                    continue
+                macc = re.match(r"switchport\s+access\s+vlan\s+(\d+)$", stripped, re.I)
+                if macc:
+                    vals[f"Ports/{cur_iface}/Access VLAN"] = macc.group(1)
                     continue
                 msw = re.match(r"switchport\s+mode\s+(\S+)$", stripped, re.I)
                 if msw:
                     mode_kw = msw.group(1).lower()
                     if mode_kw == "trunk":
                         vals[f"Ports/{cur_iface}/Dynamic Mode"] = "2"
+                        vals[f"Ports/{cur_iface}/Port Mode"] = "0"
                     elif mode_kw == "access":
                         vals[f"Ports/{cur_iface}/Dynamic Mode"] = "3"
+                        vals[f"Ports/{cur_iface}/Port Mode"] = "1"
             for iface in iface_ip_seen | iface_no_shut | set(iface_shut):
-                if iface in iface_no_shut or (iface in iface_ip_seen and not iface_shut.get(iface, False)):
+                is_nondefault_svi = iface.lower().startswith("vlan") and iface.lower() != "vlan1"
+                if iface in iface_no_shut or (
+                    not is_nondefault_svi and iface in iface_ip_seen and not iface_shut.get(iface, False)
+                ):
                     vals[f"Ports/{iface}/Port Up"] = "1"
-                elif iface_shut.get(iface) is True:
+                elif iface_shut.get(iface) is True or is_nondefault_svi:
                     vals[f"Ports/{iface}/Port Up"] = "0"
         else:
             ip = re.search(r"<IP>([^<]+)</IP>", blk)
@@ -373,10 +425,10 @@ def _retarget(node_xml, name, overrides, *, enable_checks=False):
             elif "/" not in rel_path and (lbl in ov or idn in ov):
                 matched_key = lbl if lbl in ov else idn
                 matched_val = ov[matched_key]
-            elif "/" in rel_path and not child_nodes:
-                # Backward compatibility for flat keys on leaves (excluding ambiguous 'Power')
+            elif "/" in rel_path and not child_nodes and not rel_path.startswith("DHCP Server"):
+                # Backward compatibility for flat keys on leaves (never clobber Power or DHCP pool fields)
                 for k, v in ov.items():
-                    if "/" not in k and k != "Power" and (lbl == k or idn == k):
+                    if "/" not in k and k not in ("Power", "Default Gateway", "DNS Server") and (lbl == k or idn == k):
                         matched_val = v
                         matched_key = k
                         break

@@ -363,6 +363,20 @@ def _extract_network_state(net: Network | None) -> dict[str, _DeviceState]:
     out: dict[str, _DeviceState] = {}
     for d in devices:
         out[d.name] = _extract_device_state(d, peers_by_dev.get(d.name, {}))
+    # Link operational state: a cabled switch port stays down (Port Up = "0")
+    # if the peer device is powered off or the peer interface is shut down.
+    for st_dev in out.values():
+        if st_dev.kind.lower() not in ("switch", "multilayerswitch"):
+            continue
+        for iname, (peer_dev, peer_port, _ctype) in st_dev.peers.items():
+            peer_st = out.get(peer_dev)
+            if peer_st is None:
+                continue
+            peer_if = peer_st.interfaces.get(peer_port)
+            if not peer_st.powered or (peer_if is not None and peer_if.shutdown):
+                key = f"Ports/{iname}/Port Up"
+                if key in st_dev.flat_props:
+                    st_dev.flat_props[key] = "0"
     return out
 
 
@@ -663,12 +677,16 @@ def _extract_device_state(
             dhcp_pools[cur_dhcp_pool] = (dhcp_net, dhcp_mask, dhcp_gw)
 
     # PT saves `show running-config` output, which prints `shutdown` but never
-    # `no shutdown`: a declared interface is up unless shut down (or, for a Vlan
-    # SVI, configured with an IP address and no `shutdown`).
+    # `no shutdown`: a declared interface is up unless shut down (or, for Vlan1,
+    # configured with an IP address and no `shutdown`; non-default SVIs require
+    # explicit `no shutdown`).
     # Every interface on these kinds is config-declared (see the guessing above).
     if kind in ("router", "switch", "multilayerswitch"):
         for st in ifaces.values():
-            if not st.has_shutdown_cmd and (not st.name.lower().startswith("vlan") or st.ip):
+            if not st.has_shutdown_cmd and (
+                not st.name.lower().startswith("vlan")
+                or (st.name.lower() == "vlan1" and st.ip)
+            ):
                 st.shutdown = False
 
     # 3. Server services (DHCP, DNS, AAA)
@@ -736,11 +754,12 @@ def _extract_device_state(
         flat[f"{prefix}/Native VLAN"] = st.native_vlan
         flat[f"{prefix}/Voice Vlan"] = st.voice_vlan
         if st.switchport_mode:
-            flat[f"{prefix}/Port Mode"] = "1" if st.switchport_mode == "trunk" else "0"
+            flat[f"{prefix}/Port Mode"] = "0" if st.switchport_mode == "trunk" else "1"
             flat[f"{prefix}/Dynamic Mode"] = {"trunk": "2", "access": "3"}.get(
                 st.switchport_mode, "1"
             )
         elif kind in ("switch", "multilayerswitch") and "ethernet" in iname.lower():
+            flat[f"{prefix}/Port Mode"] = "1"
             flat[f"{prefix}/Dynamic Mode"] = "1"
         if st.clock_rate:
             flat[f"{prefix}/Clock Rate"] = st.clock_rate
@@ -968,9 +987,9 @@ def _derive_rubric_checks(
                 init_up = ("0" if init_if.shutdown else "1") if init_if else None
                 _add("Ip", f"{iname} Port Up", f"{prefix}/Port Up", "1", init_up)
             if st.switchport_mode:
-                mode_code = "1" if st.switchport_mode == "trunk" else "0"
+                mode_code = "0" if st.switchport_mode == "trunk" else "1"
                 init_mode = (
-                    ("1" if init_if.switchport_mode == "trunk" else "0")
+                    ("0" if init_if.switchport_mode == "trunk" else "1")
                     if (init_if and init_if.switchport_mode)
                     else None
                 )

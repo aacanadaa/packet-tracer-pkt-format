@@ -127,7 +127,11 @@ def main():
     # reader of pkt_core.models.LabOptions.password sees "" while
     # pkt_core.models.Lab.activity_password (which reads ACTIVITY/@PASS) gets it right.
     act.set_password(a.password)
-    act.set_permissions(locked=False, noguest=False, component_list="Ip, Physical, Other")
+    act.set_permissions(
+        locked=False,
+        noguest=False,
+        component_list="Ip, Other, Physical, Routing, Switching",
+    )
     act.set_feedback(incomplete="Keep going.", complete=a.feedback)
     act.set_scoring_xml(init_sc, comp_sc)
     act.set_networks(initial_xml=initial, answer_xml=answer)
