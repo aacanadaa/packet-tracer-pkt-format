@@ -11,6 +11,23 @@ container images are unified under standard `v*` tags (`v2.0.0`). Earlier
 `0.3.0`–`0.4.3` library releases were tagged `sdk-v0.*` because `v1.2.0` and
 `v1.3.0` had previously been used for revisions of `SKILL.md`.
 
+## [3.1.1] — 2026-11-28
+
+### Added
+
+- **Expanded scoring value extraction (`tools/scoring.py`)**: `derive_values()` now extracts `Service Password Encryption`, `AAA/New-model`, `NTP/*`, `SSH Server/SSH Server Version`, `VTP/Domain Name`, `STP/RSTP`, `Routes/IP Routing`, `BGP/*`, `Ports/<iface>/Access VLAN`, and `Ports/<iface>/Port Mode`.
+- **Regression tests & documentation (`tests/test_pt901_fixes.py`, `docs/PT901_COMPATIBILITY.md`)**: Added tests and compatibility notes for `Port Mode`, `Vlan1` vs `Vlan2+` SVIs, `Server-PT` DHCP pool gateway non-collision, and peer-shutdown switch port `Port Up` propagation.
+
+### Changed
+
+- **Default graded components (`tools/make_scored_lab.py`)**: Updated default `<COMPONENT_LIST>` to `"Ip, Other, Physical, Routing, Switching"` so multi-protocol labs grade all categories in Packet Tracer.
+
+### Fixed
+
+- **Switchport `Port Mode` enum & default (`pkt_core.grade`, `tools/scoring.py`)**: Fixed inverted `Port Mode` (`"0"` = trunk, `"1"` = access/default) in both `_extract_device_state()` and `_derive_rubric_checks()`, and emitted default `Port Mode = "1"` on unconfigured switch Ethernet ports.
+- **`Server-PT` DHCP pool `Default Gateway` collision (`tools/scoring.py`)**: Excluded top-level keys (`Power`, `Default Gateway`, `DNS Server`) from `_retarget()`'s nested flat-key fallback so end-device `Default Gateway` no longer overwrites `DHCP Server List/.../serverPool` nodes.
+- **Non-default SVI `Port Up` & peer link-down state (`pkt_core.grade`, `tools/scoring.py`)**: Required explicit `no shutdown` for non-default SVIs (`Vlan2+`) while keeping `Vlan1` with an IP and no `shutdown` up, and propagated peer-shutdown / peer-unpowered `Port Up = "0"` onto cabled switch ports in `_extract_network_state()`.
+
 ## [3.1.0] — 2026-11-24
 
 ### Added

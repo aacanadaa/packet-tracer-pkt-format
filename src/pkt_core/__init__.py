@@ -54,7 +54,7 @@ from pkt_core.grade import (
     grade_lab,
 )
 
-__version__ = "3.1.0"
+__version__ = "3.1.1"
 
 __all__ = [
     # container
