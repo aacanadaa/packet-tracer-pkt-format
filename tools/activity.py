@@ -26,7 +26,7 @@ from pathlib import Path
 from pkt_core.codec.container import decode_bytes, encode
 from pkt_core.xml.nodes import escape_xml_text
 
-PKT = re.compile(r"<PACKETTRACER5>.*?</PACKETTRACER5>", re.S)
+PKT = re.compile(r"<PACKETTRACER5\b[^>]*>.*?</PACKETTRACER5>", re.S)
 
 
 def _escape_attr(value: str) -> str:
@@ -45,8 +45,8 @@ class Activity:
                 raw = fh.read()
             if path_str.lower().endswith((".pka", ".pkt")):
                 raw = decode_bytes(raw).xml
-        self.xml = raw.decode("utf-8")
-        if "<PACKETTRACER5_ACTIVITY>" not in self.xml:
+        self.xml = raw.decode("utf-8", "surrogateescape")
+        if "<PACKETTRACER5_ACTIVITY" not in self.xml:
             raise ValueError("template is not an activity (no <PACKETTRACER5_ACTIVITY>)")
         if len(PKT.findall(self.xml)) < 3:
             raise ValueError("activity does not embed 3 networks")
@@ -170,28 +170,43 @@ class Activity:
         init, comp = scoring.build(spec, shapes=shapes)
         self.set_scoring_xml(init, comp)
 
-    def set_networks(self, initial_xml=None, answer_xml=None):
-        """Replace the initial (block 1) and answer (block 2) networks.
-        Each value is full `<PACKETTRACER5>…</PACKETTRACER5>` XML (bytes or str),
-        e.g. produced by pkt_core.decode(some.pkt).xml.  Block 0 (current) is set
-        to the same as initial, matching how PT saves a fresh activity."""
+    def set_networks(self, initial_xml=None, answer_xml=None, working_xml=None):
+        """Replace embedded ``<PACKETTRACER5>`` network blocks.
+
+        Each value is full ``<PACKETTRACER5>…</PACKETTRACER5>`` XML (bytes or
+        str), e.g. produced by ``pkt_core.decode(some.pkt).xml``.  When
+        ``initial_xml`` is passed without ``working_xml``, block 0 (working) is
+        also updated to ``initial_xml`` to match how PT saves a fresh activity.
+        Pass ``working_xml`` to set block 0 independently (e.g. when saving a
+        completed or in-progress ``.pka`` snapshot).
+        """
         blocks = list(PKT.finditer(self.xml))
         if initial_xml is not None:
             if isinstance(initial_xml, bytes):
-                initial_xml = initial_xml.decode("utf-8")
-            # block 0 and block 1 := initial
-            for idx in (1, 0):
+                initial_xml = initial_xml.decode("utf-8", "surrogateescape")
+            targets = (1,) if working_xml is not None else (1, 0)
+            for idx in targets:
                 b = blocks[idx]
                 self.xml = self.xml[:b.start()] + initial_xml + self.xml[b.end():]
                 blocks = list(PKT.finditer(self.xml))
+        if working_xml is not None:
+            if isinstance(working_xml, bytes):
+                working_xml = working_xml.decode("utf-8", "surrogateescape")
+            b = blocks[0]
+            self.xml = self.xml[:b.start()] + working_xml + self.xml[b.end():]
+            blocks = list(PKT.finditer(self.xml))
         if answer_xml is not None:
             if isinstance(answer_xml, bytes):
-                answer_xml = answer_xml.decode("utf-8")
+                answer_xml = answer_xml.decode("utf-8", "surrogateescape")
             b = blocks[2]
             self.xml = self.xml[:b.start()] + answer_xml + self.xml[b.end():]
 
+    def set_working_network(self, working_xml):
+        """Replace only the working/student network (block 0)."""
+        self.set_networks(working_xml=working_xml)
+
     def save(self, path):
-        encode(os.fspath(path), self.xml.encode("utf-8"), "pkt")
+        encode(os.fspath(path), self.xml.encode("utf-8", "surrogateescape"), "pkt")
 
 
 if __name__ == "__main__":

@@ -34,8 +34,10 @@ milliseconds without launching Packet Tracer:
 
 from __future__ import annotations
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -96,6 +98,48 @@ _SSH_VER_RE = re.compile(r"^ip\s+ssh\s+version\s+(\S+)\s*$", re.I)
 _ROUTER_ID_RE = re.compile(r"^(?:bgp\s+)?router-id\s+(\S+)\s*$", re.I)
 _OSPF_AUTOCOST_RE = re.compile(r"^auto-cost\s+reference-bandwidth\s+(\S+)\s*$", re.I)
 _VTP_DOMAIN_RE = re.compile(r"^vtp\s+domain\s+(\S+)\s*$", re.I)
+_ENABLE_SECRET_RE = re.compile(
+    r"^enable\s+secret\s+(?:level\s+\d+\s+)?(?:[045789]\s+)?(\S.*)$",
+    re.I,
+)
+_LOG_TRAP_RE = re.compile(r"^logging\s+trap\s+(\S+)$", re.I)
+_LOG_HOST_RE = re.compile(r"^logging\s+(?:host\s+)?(\d+\.\d+\.\d+\.\d+)$", re.I)
+_MIN_LEN_RE = re.compile(r"^security\s+passwords\s+min-length\s+(\d+)$", re.I)
+_DOMAIN_NAME_RE = re.compile(r"^ip\s+domain[- ]name\s+(\S+)$", re.I)
+_USERNAME_RE = re.compile(
+    r"^username\s+(\S+)\s+(?:privilege\s+\d+\s+)?(?:secret|password)\s+(?:[045789]\s+)?(\S+)$",
+    re.I,
+)
+_ACL_NUM_RE = re.compile(r"^access-list\s+(\S+)\s+(.+)$", re.I)
+_ACL_NAMED_RE = re.compile(r"^ip\s+access-list\s+(?:standard|extended)\s+(\S+)$", re.I)
+_NAT_SRC_LIST_RE = re.compile(
+    r"^ip\s+nat\s+inside\s+source\s+list\s+(\S+)\s+interface\s+(\S+)(?:\s+overload)?\s*$",
+    re.I,
+)
+_DHCP_EXCL_RE = re.compile(
+    r"^ip\s+dhcp\s+excluded-address\s+(\d+\.\d+\.\d+\.\d+)(?:\s+(\d+\.\d+\.\d+\.\d+))?$",
+    re.I,
+)
+_CRYPTO_ISAKMP_POL_RE = re.compile(r"^crypto\s+isakmp\s+policy\s+(\d+)$", re.I)
+_CRYPTO_ISAKMP_KEY_RE = re.compile(
+    r"^crypto\s+isakmp\s+key\s+(\S+)\s+address\s+(\d+\.\d+\.\d+\.\d+)(?:\s+\d+\.\d+\.\d+\.\d+)?\s*$",
+    re.I,
+)
+_CRYPTO_TRANSFORM_RE = re.compile(r"^crypto\s+ipsec\s+transform-set\s+(\S+)\s+(.+)$", re.I)
+_CRYPTO_MAP_RE = re.compile(r"^crypto\s+map\s+(\S+)\s+(\d+)\s+ipsec-isakmp\b", re.I)
+_PARSER_VIEW_RE = re.compile(r"^parser\s+view\s+(\S+)$", re.I)
+_NTP_SERVER_RE = re.compile(r"^ntp\s+server\s+(\S+)", re.I)
+
+_LOG_LEVEL_MAP: dict[str, str] = {
+    "emergencies": "0",
+    "alerts": "1",
+    "critical": "2",
+    "errors": "3",
+    "warnings": "4",
+    "notifications": "5",
+    "informational": "6",
+    "debugging": "7",
+}
 
 #: Host kinds whose NICs Packet Tracer names without a slot (``FastEthernet0``).
 _END_DEVICE_KINDS: frozenset[str] = frozenset(
@@ -203,6 +247,10 @@ class GradeReport:
     def failed_items(self) -> tuple[GradeItem, ...]:
         return tuple(it for it in self.items if not it.passed)
 
+    @property
+    def passed_items(self) -> tuple[GradeItem, ...]:
+        return tuple(it for it in self.items if it.passed)
+
     def as_dict(self) -> dict[str, object]:
         return {
             "target": self.target,
@@ -257,6 +305,38 @@ class GradeReport:
 # fast single-pass device state extraction
 # --------------------------------------------------------------------------- #
 @dataclass
+class _DhcpPoolInfo:
+    name: str
+    network: str = ""
+    mask: str = ""
+    default_router: str = ""
+    dns_server: str = ""
+    domain_name: str = ""
+
+
+@dataclass
+class _CryptoMapEntry:
+    seq: str
+    peers: list[str] = field(default_factory=list)
+    transform_sets: list[str] = field(default_factory=list)
+    match_address: str = ""
+
+
+@dataclass
+class _CryptoMap:
+    name: str
+    entries: list[_CryptoMapEntry] = field(default_factory=list)
+    ports: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _ParserView:
+    name: str
+    secret: str = ""
+    commands: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class _IfaceState:
     name: str
     ip: str = ""
@@ -276,6 +356,10 @@ class _IfaceState:
     ospf_process: str = ""
     ospf_area: str = ""
     dhcp_relay: str = ""
+    dhcp_relays: list[str] = field(default_factory=list)
+    nat_mode: str = ""
+    crypto_map: str = ""
+    dhcp_enabled: bool = False
 
 
 @dataclass
@@ -300,6 +384,15 @@ class _DeviceState:
     aaa_clients: dict[str, str]
     custom_vars: dict[str, str]
     flat_props: dict[str, str]
+    syslog_servers: list[str] = field(default_factory=list)
+    ntp_servers: list[str] = field(default_factory=list)
+    dhcp_excluded: list[tuple[str, str]] = field(default_factory=list)
+    dhcp_pool_infos: dict[str, _DhcpPoolInfo] = field(default_factory=dict)
+    ospf_networks_ordered: dict[str, list[tuple[str, str, str]]] = field(default_factory=dict)
+    isakmp_keys: list[tuple[str, str]] = field(default_factory=list)
+    crypto_maps: dict[str, _CryptoMap] = field(default_factory=dict)
+    server_dhcp_enabled: bool = False
+    dhcp_enabled: bool = False
 
 
 def _canonical_port_name(raw: str) -> str:
@@ -328,6 +421,41 @@ def _declared_interfaces(rc_lines: Sequence[bytes]) -> set[str]:
         if m:
             names.add(_canonical_port_name(m.group(1)))
     return names
+
+
+def _find_pool_for_ip(dev_st: _DeviceState, target_ip: str) -> tuple[str, str] | None:
+    try:
+        ip_obj = ipaddress.IPv4Address(target_ip)
+    except ValueError:
+        return None
+    for pool in dev_st.dhcp_pool_infos.values():
+        if not pool.network or not pool.mask:
+            continue
+        try:
+            net_obj = ipaddress.IPv4Network(f"{pool.network}/{pool.mask}", strict=False)
+        except ValueError:
+            continue
+        if ip_obj in net_obj:
+            return (pool.default_router, pool.dns_server)
+    return None
+
+
+def _find_server_pool_for_l2(
+    srv_st: _DeviceState,
+    router_ips: Sequence[str],
+) -> tuple[str, str] | None:
+    if not srv_st.server_dhcp_enabled:
+        return None
+    for rip in router_ips:
+        found = _find_pool_for_ip(srv_st, rip)
+        if found and found[0]:
+            return found
+    for srv_if in srv_st.interfaces.values():
+        if srv_if.ip and srv_if.ip != "0.0.0.0":
+            found = _find_pool_for_ip(srv_st, srv_if.ip)
+            if found and found[0]:
+                return found
+    return None
 
 
 def _extract_network_state(net: Network | None) -> dict[str, _DeviceState]:
@@ -377,6 +505,131 @@ def _extract_network_state(net: Network | None) -> dict[str, _DeviceState]:
                 key = f"Ports/{iname}/Port Up"
                 if key in st_dev.flat_props:
                     st_dev.flat_props[key] = "0"
+
+    # Resolve DHCP-obtained default gateway and DNS server for DHCP-enabled end devices.
+    ip_owner: dict[str, tuple[str, str]] = {}
+    for dname, dev_st in out.items():
+        if not dev_st.powered:
+            continue
+        for iname, ist in dev_st.interfaces.items():
+            if not ist.shutdown and ist.ip and ist.ip != "0.0.0.0":
+                ip_owner.setdefault(ist.ip, (dname, iname))
+
+    for st in out.values():
+        if (
+            st.kind.lower() not in _END_DEVICE_KINDS
+            or not st.powered
+            or not st.dhcp_enabled
+            or st.default_gateway not in ("", "0.0.0.0")
+        ):
+            continue
+        queue: deque[tuple[str, str]] = deque()
+        for iname, (peer_dev, peer_port, _ctype) in st.peers.items():
+            local_if = st.interfaces.get(iname)
+            if local_if is not None and local_if.shutdown:
+                continue
+            peer_st = out.get(peer_dev)
+            if peer_st is None or not peer_st.powered:
+                continue
+            peer_if = peer_st.interfaces.get(peer_port)
+            if peer_if is not None and peer_if.shutdown:
+                continue
+            queue.append((peer_dev, peer_port))
+
+        visited: set[str] = {st.name}
+        l2_routers: list[tuple[_DeviceState, _IfaceState]] = []
+        l2_servers: list[_DeviceState] = []
+        while queue:
+            cur_dev, ingress_port = queue.popleft()
+            cur_st = out[cur_dev]
+            ckind = cur_st.kind.lower()
+            ing_if = cur_st.interfaces.get(ingress_port)
+            if ckind == "router" or (
+                ckind == "multilayerswitch"
+                and ing_if is not None
+                and bool(ing_if.ip)
+                and ing_if.ip != "0.0.0.0"
+            ):
+                if ing_if is not None and not ing_if.shutdown:
+                    l2_routers.append((cur_st, ing_if))
+                continue
+            if ckind == "server":
+                l2_servers.append(cur_st)
+                continue
+            if ckind not in ("switch", "multilayerswitch", "hub", "bridge", "accesspoint"):
+                continue
+            if cur_dev in visited:
+                continue
+            visited.add(cur_dev)
+            ing_access = (
+                ing_if.access_vlan
+                if (ing_if is not None and ing_if.switchport_mode == "access")
+                else None
+            )
+            for pname, (ndev, nport, _ct) in cur_st.peers.items():
+                if ndev in visited:
+                    continue
+                pif = cur_st.interfaces.get(pname)
+                if pif is not None and pif.shutdown:
+                    continue
+                if (
+                    ing_access is not None
+                    and pif is not None
+                    and pif.switchport_mode == "access"
+                    and pif.access_vlan != ing_access
+                ):
+                    continue
+                nst = out.get(ndev)
+                if nst is None or not nst.powered:
+                    continue
+                nif = nst.interfaces.get(nport)
+                if nif is not None and nif.shutdown:
+                    continue
+                queue.append((ndev, nport))
+
+        resolved_gw = ""
+        resolved_dns = ""
+        for r_st, r_if in l2_routers:
+            if not r_if.ip or r_if.ip == "0.0.0.0":
+                continue
+            found = _find_pool_for_ip(r_st, r_if.ip)
+            if found and found[0]:
+                resolved_gw, resolved_dns = found
+                break
+            for helper_ip in r_if.dhcp_relays:
+                owner = ip_owner.get(helper_ip)
+                if owner is None:
+                    continue
+                srv_st = out.get(owner[0])
+                if srv_st is not None and srv_st.powered:
+                    found = _find_pool_for_ip(srv_st, r_if.ip)
+                    if found and found[0]:
+                        resolved_gw, resolved_dns = found
+                        break
+            if resolved_gw:
+                break
+        if not resolved_gw:
+            router_ips = [
+                r_if.ip for _rs, r_if in l2_routers if r_if.ip and r_if.ip != "0.0.0.0"
+            ]
+            for srv_st in l2_servers:
+                found = _find_server_pool_for_l2(srv_st, router_ips)
+                if found and found[0]:
+                    resolved_gw, resolved_dns = found
+                    break
+
+        if resolved_gw:
+            st.default_gateway = resolved_gw
+            st.flat_props["Default Gateway"] = resolved_gw
+            if (
+                "FastEthernet0" in st.interfaces
+                or "Ports/FastEthernet0/Default Gateway" in st.flat_props
+            ):
+                st.flat_props["Ports/FastEthernet0/Default Gateway"] = resolved_gw
+            if resolved_dns and st.dns_server in ("", "0.0.0.0"):
+                st.dns_server = resolved_dns
+                st.flat_props["DNS Server"] = resolved_dns
+
     return out
 
 
@@ -388,7 +641,10 @@ def _extract_device_state(
     vlans: dict[str, str] = {"1": "default"}
     static_routes: set[tuple[str, str, str]] = set()
     ospf_networks: dict[str, set[tuple[str, str, str]]] = {}
+    ospf_networks_ordered: dict[str, list[tuple[str, str, str]]] = {}
     dhcp_pools: dict[str, tuple[str, str, str]] = {}
+    dhcp_pool_infos: dict[str, _DhcpPoolInfo] = {}
+    dhcp_excluded: list[tuple[str, str]] = []
     dns_records: dict[str, str] = {}
     aaa_clients: dict[str, str] = {}
     custom_vars: dict[str, str] = {}
@@ -396,14 +652,22 @@ def _extract_device_state(
     hostname = dev.name
     eng_gw = ""
     has_eng_gw_tag = False
+    server_dhcp_enabled = False
     if dev.engine is not None:
         gw_el = dev.engine.find("GATEWAY")
         if gw_el is not None:
             has_eng_gw_tag = True
             eng_gw = gw_el.text.strip()
+        for el in dev.engine.iter_elements():
+            if el.tag == "DHCP_SERVER":
+                en = el.find("ENABLED")
+                if en is not None and en.text.strip() == "1":
+                    server_dhcp_enabled = True
+                    break
     default_gw = eng_gw if has_eng_gw_tag else dev.gateway
     dns_srv = ""
     enable_secret = False
+    enable_secret_val = ""
     ip_routing = dev.kind.lower() in ("router", "multilayerswitch")
     ipv6_routing = False
     svc_pwd_enc = False
@@ -413,8 +677,27 @@ def _extract_device_state(
     ssh_ver = ""
     vtp_domain = ""
     stp_rstp = False
+    trap_debug = ""
+    ts_log = ""
+    ts_debug = ""
+    min_pwd_len = ""
+    domain_name = ""
+    syslog_servers: list[str] = []
+    ntp_servers: list[str] = []
+    usernames: dict[str, str] = {}
+    acls: dict[str, list[str]] = {}
+    nat_inside_src: dict[str, str] = {}
+    ospf_pids: set[str] = set()
     ospf_router_ids: dict[str, str] = {}
     ospf_auto_costs: dict[str, str] = {}
+    ospf_passive_default: dict[str, bool] = {}
+    ospf_passive_ifaces: dict[str, dict[str, bool]] = {}
+    ospf_default_info: dict[str, bool] = {}
+    isakmp_policies: dict[str, dict[str, str]] = {}
+    isakmp_keys: list[tuple[str, str]] = []
+    transform_sets: dict[str, tuple[str, str, str]] = {}
+    crypto_maps: dict[str, _CryptoMap] = {}
+    parser_views: dict[str, _ParserView] = {}
     bgp_as = ""
     bgp_router_id = ""
     bgp_log_nbr = False
@@ -434,6 +717,7 @@ def _extract_device_state(
     fa_idx = 0
     gi_idx = 0
     host_nic: _IfaceState | None = None
+    dhcp_enabled = False
     for p in dev.ports:
         p_type = p.type
         guess_name = ""
@@ -446,11 +730,16 @@ def _extract_device_state(
         if not is_end_device and guess_name not in declared:
             guess_name = ""
         cfg = p.config
-        if guess_name and cfg.ip_address and cfg.ip_address != "0.0.0.0":
+        if cfg.dhcp_enabled:
+            dhcp_enabled = True
+        has_ip = bool(cfg.ip_address and cfg.ip_address != "0.0.0.0")
+        if guess_name and (has_ip or (is_end_device and cfg.dhcp_enabled)):
             st = ifaces.setdefault(guess_name, _IfaceState(name=guess_name))
-            st.ip = cfg.ip_address
-            st.mask = cfg.subnet_mask
+            if has_ip:
+                st.ip = cfg.ip_address
+                st.mask = cfg.subnet_mask
             st.shutdown = not p.power
+            st.dhcp_enabled = cfg.dhcp_enabled
             if host_nic is None:
                 host_nic = st
         if not has_eng_gw_tag and cfg.gateway and cfg.gateway != "0.0.0.0" and not default_gw:
@@ -469,6 +758,10 @@ def _extract_device_state(
         cur_router_proto: str = ""
         cur_router_id: str = ""
         cur_dhcp_pool: str = ""
+        cur_acl: str = ""
+        cur_isakmp_pol: str = ""
+        cur_cmap_entry: _CryptoMapEntry | None = None
+        cur_parser_view: _ParserView | None = None
         dhcp_net = ""
         dhcp_mask = ""
         dhcp_gw = ""
@@ -486,6 +779,10 @@ def _extract_device_state(
                 cur_vlan = None
                 cur_router_proto = ""
                 cur_dhcp_pool = ""
+                cur_acl = ""
+                cur_isakmp_pol = ""
+                cur_cmap_entry = None
+                cur_parser_view = None
 
                 low_s = s.lower()
                 if low_s == "end":
@@ -516,14 +813,28 @@ def _extract_device_state(
                 if m:
                     cur_router_proto = m.group(1).lower()
                     cur_router_id = m.group(2) or "1"
-                    if cur_router_proto == "bgp":
+                    if cur_router_proto == "ospf":
+                        ospf_pids.add(cur_router_id)
+                    elif cur_router_proto == "bgp":
                         bgp_as = cur_router_id
                     continue
                 if low_s.startswith("ip dhcp pool "):
                     cur_dhcp_pool = s.split(None, 3)[3].strip()
+                    dhcp_pool_infos.setdefault(cur_dhcp_pool, _DhcpPoolInfo(name=cur_dhcp_pool))
                     dhcp_net = dhcp_mask = dhcp_gw = ""
                     continue
-                if low_s.startswith(("enable secret ", "enable password ")):
+                m = _DHCP_EXCL_RE.match(s)
+                if m:
+                    lo = m.group(1)
+                    hi = m.group(2) or lo
+                    dhcp_excluded.append((lo, hi))
+                    continue
+                m = _ENABLE_SECRET_RE.match(s)
+                if m:
+                    enable_secret = True
+                    enable_secret_val = m.group(1).strip()
+                    continue
+                if low_s.startswith("enable password "):
                     enable_secret = True
                     continue
                 if low_s == "service password-encryption":
@@ -531,6 +842,116 @@ def _extract_device_state(
                     continue
                 if low_s == "no service password-encryption":
                     svc_pwd_enc = False
+                    continue
+                if low_s.startswith("service timestamps log"):
+                    ts_log = "1"
+                    continue
+                if low_s.startswith("no service timestamps log"):
+                    ts_log = "0"
+                    continue
+                if low_s.startswith("service timestamps debug"):
+                    ts_debug = "1"
+                    continue
+                if low_s.startswith("no service timestamps debug"):
+                    ts_debug = "0"
+                    continue
+                m = _LOG_TRAP_RE.match(s)
+                if m:
+                    raw_lvl = m.group(1).lower()
+                    trap_debug = _LOG_LEVEL_MAP.get(raw_lvl, raw_lvl if raw_lvl.isdigit() else "")
+                    continue
+                m = _LOG_HOST_RE.match(s)
+                if m:
+                    syslog_servers.append(m.group(1))
+                    continue
+                m = _MIN_LEN_RE.match(s)
+                if m:
+                    min_pwd_len = m.group(1)
+                    continue
+                m = _DOMAIN_NAME_RE.match(s)
+                if m:
+                    domain_name = m.group(1)
+                    continue
+                m = _USERNAME_RE.match(s)
+                if m:
+                    usernames[m.group(1)] = f"{m.group(1)} {m.group(2)}"
+                    continue
+                m = _ACL_NUM_RE.match(s)
+                if m:
+                    acls.setdefault(m.group(1), []).append(m.group(2).strip())
+                    continue
+                m = _ACL_NAMED_RE.match(s)
+                if m:
+                    cur_acl = m.group(1)
+                    acls.setdefault(cur_acl, [])
+                    continue
+                m = _NAT_SRC_LIST_RE.match(s)
+                if m:
+                    nat_inside_src[m.group(1)] = _canonical_port_name(m.group(2))
+                    continue
+                m = _CRYPTO_ISAKMP_POL_RE.match(s)
+                if m:
+                    cur_isakmp_pol = m.group(1)
+                    isakmp_policies.setdefault(
+                        cur_isakmp_pol,
+                        {
+                            "Number": cur_isakmp_pol,
+                            "Authentication type": "RSA Signature",
+                            "Hash algorithm": "SHA",
+                            "Encryption": "des",
+                            "Group": "1",
+                            "Lifetime": "86400",
+                        },
+                    )
+                    continue
+                m = _CRYPTO_ISAKMP_KEY_RE.match(s)
+                if m:
+                    isakmp_keys.append((m.group(1), m.group(2)))
+                    continue
+                m = _CRYPTO_TRANSFORM_RE.match(s)
+                if m:
+                    ts_name = m.group(1)
+                    toks = [t.lower() for t in m.group(2).split()]
+                    ah = "0"
+                    if "ah-md5-hmac" in toks:
+                        ah = "1"
+                    elif "ah-sha-hmac" in toks:
+                        ah = "2"
+                    elif "ah-sha256-hmac" in toks:
+                        ah = "3"
+                    esp_auth = "0"
+                    if "esp-md5-hmac" in toks:
+                        esp_auth = "1"
+                    elif "esp-sha-hmac" in toks:
+                        esp_auth = "2"
+                    elif "esp-sha256-hmac" in toks:
+                        esp_auth = "3"
+                    esp_enc = "0"
+                    if "esp-des" in toks:
+                        esp_enc = "1"
+                    elif "esp-3des" in toks:
+                        esp_enc = "2"
+                    elif "esp-aes" in toks:
+                        esp_enc = "3"
+                    elif "esp-null" in toks:
+                        esp_enc = "4"
+                    transform_sets[ts_name] = (ah, esp_auth, esp_enc)
+                    continue
+                m = _CRYPTO_MAP_RE.match(s)
+                if m:
+                    cmap_name, seq_num = m.group(1), m.group(2)
+                    cmap = crypto_maps.setdefault(cmap_name, _CryptoMap(name=cmap_name))
+                    cur_cmap_entry = _CryptoMapEntry(seq=seq_num)
+                    cmap.entries.append(cur_cmap_entry)
+                    continue
+                m = _PARSER_VIEW_RE.match(s)
+                if m:
+                    vname = m.group(1)
+                    cur_parser_view = parser_views.setdefault(vname, _ParserView(name=vname))
+                    continue
+                m = _NTP_SERVER_RE.match(s)
+                if m:
+                    ntp_servers.append(m.group(1))
                     continue
                 if low_s == "aaa new-model":
                     aaa_new_model = True
@@ -571,11 +992,12 @@ def _extract_device_state(
 
             # Indented subcommands
             if cur_iface is not None:
-                if s.lower() == "shutdown":
+                low_s = s.lower()
+                if low_s == "shutdown":
                     cur_iface.shutdown = True
                     cur_iface.has_shutdown_cmd = True
                     continue
-                if s.lower() == "no shutdown":
+                if low_s == "no shutdown":
                     cur_iface.shutdown = False
                     cur_iface.has_shutdown_cmd = True
                     continue
@@ -589,6 +1011,17 @@ def _extract_device_state(
                     addr = m.group(1)
                     if not addr.upper().startswith("FE80:"):
                         cur_iface.ipv6 = addr
+                    continue
+                if low_s == "ip nat inside":
+                    cur_iface.nat_mode = "1"
+                    continue
+                if low_s == "ip nat outside":
+                    cur_iface.nat_mode = "2"
+                    continue
+                if low_s.startswith("crypto map "):
+                    parts = s.split()
+                    if len(parts) >= 3:
+                        cur_iface.crypto_map = parts[2]
                     continue
                 m = _SW_MODE_RE.match(s)
                 if m:
@@ -625,10 +1058,13 @@ def _extract_device_state(
                     else:
                         cur_iface.access_group_out = m.group(1)
                     continue
-                if s.lower().startswith("ip helper-address "):
-                    cur_iface.dhcp_relay = s.split()[-1]
+                if low_s.startswith("ip helper-address "):
+                    helper_ip = s.split()[-1]
+                    cur_iface.dhcp_relay = helper_ip
+                    if helper_ip not in cur_iface.dhcp_relays:
+                        cur_iface.dhcp_relays.append(helper_ip)
                     continue
-                if s.lower().startswith("ip ospf "):
+                if low_s.startswith("ip ospf "):
                     parts = s.split()
                     if len(parts) >= 5 and parts[3].lower() == "area":
                         cur_iface.ospf_process = parts[2]
@@ -638,11 +1074,12 @@ def _extract_device_state(
                 if s.lower().startswith("name "):
                     vlans[cur_vlan] = s[5:].strip()
             elif cur_router_proto == "ospf":
+                low_s = s.lower()
                 m = _OSPF_NET_RE.match(s)
                 if m:
-                    ospf_networks.setdefault(cur_router_id, set()).add(
-                        (m.group(1), m.group(2), m.group(3))
-                    )
+                    tup = (m.group(1), m.group(2), m.group(3))
+                    ospf_networks.setdefault(cur_router_id, set()).add(tup)
+                    ospf_networks_ordered.setdefault(cur_router_id, []).append(tup)
                     continue
                 m = _ROUTER_ID_RE.match(s)
                 if m:
@@ -651,6 +1088,26 @@ def _extract_device_state(
                 m = _OSPF_AUTOCOST_RE.match(s)
                 if m:
                     ospf_auto_costs[cur_router_id] = m.group(1)
+                    continue
+                if low_s == "passive-interface default":
+                    ospf_passive_default[cur_router_id] = True
+                    continue
+                if low_s == "no passive-interface default":
+                    ospf_passive_default[cur_router_id] = False
+                    continue
+                if low_s.startswith("passive-interface "):
+                    pname = _canonical_port_name(s.split(None, 1)[1])
+                    ospf_passive_ifaces.setdefault(cur_router_id, {})[pname] = True
+                    continue
+                if low_s.startswith("no passive-interface "):
+                    parts = s.split(None, 2)
+                    if len(parts) >= 3:
+                        pname = _canonical_port_name(parts[2])
+                        ospf_passive_ifaces.setdefault(cur_router_id, {})[pname] = False
+                    continue
+                if low_s == "default-information originate":
+                    ospf_default_info[cur_router_id] = True
+                    continue
             elif cur_router_proto == "bgp":
                 low_s = s.lower()
                 m = _ROUTER_ID_RE.match(s)
@@ -666,12 +1123,60 @@ def _extract_device_state(
                     bgp_no_sync = False
             elif cur_dhcp_pool:
                 low = s.lower()
+                pinfo = dhcp_pool_infos[cur_dhcp_pool]
                 if low.startswith("network "):
                     parts = s.split()
                     if len(parts) >= 3:
                         dhcp_net, dhcp_mask = parts[1], parts[2]
+                        pinfo.network = dhcp_net
+                        pinfo.mask = dhcp_mask
                 elif low.startswith("default-router "):
-                    dhcp_gw = s.split()[1]
+                    parts = s.split()
+                    if len(parts) >= 2:
+                        dhcp_gw = parts[1]
+                        pinfo.default_router = dhcp_gw
+                elif low.startswith("dns-server "):
+                    parts = s.split()
+                    if len(parts) >= 2:
+                        pinfo.dns_server = parts[1]
+                elif low.startswith("domain-name "):
+                    parts = s.split(None, 1)
+                    if len(parts) >= 2:
+                        pinfo.domain_name = parts[1].strip()
+            elif cur_acl:
+                acls.setdefault(cur_acl, []).append(s)
+            elif cur_isakmp_pol:
+                low_s = s.lower()
+                pol = isakmp_policies[cur_isakmp_pol]
+                if low_s.startswith("encr ") or low_s.startswith("encryption "):
+                    pol["Encryption"] = s.split(None, 1)[1].strip().lower()
+                elif low_s.startswith("hash "):
+                    pol["Hash algorithm"] = s.split(None, 1)[1].strip().upper()
+                elif low_s.startswith("authentication "):
+                    auth_val = s.split(None, 1)[1].strip().lower()
+                    pol["Authentication type"] = (
+                        "PreShare Key" if "pre-share" in auth_val else "RSA Signature"
+                    )
+                elif low_s.startswith("group "):
+                    pol["Group"] = s.split(None, 1)[1].strip()
+                elif low_s.startswith("lifetime "):
+                    pol["Lifetime"] = s.split(None, 1)[1].strip()
+            elif cur_cmap_entry is not None:
+                low_s = s.lower()
+                if low_s.startswith("set peer "):
+                    cur_cmap_entry.peers.append(s.split()[2])
+                elif low_s.startswith("set transform-set "):
+                    cur_cmap_entry.transform_sets.extend(s.split()[2:])
+                elif low_s.startswith("match address "):
+                    cur_cmap_entry.match_address = s.split()[2]
+            elif cur_parser_view is not None:
+                low_s = s.lower()
+                if low_s.startswith("secret "):
+                    ms = re.match(r"^secret\s+(?:[045789]\s+)?(\S+)$", s, re.I)
+                    if ms:
+                        cur_parser_view.secret = ms.group(1)
+                elif low_s.startswith("commands "):
+                    cur_parser_view.commands[s] = line.rstrip("\r\n")
 
         if cur_dhcp_pool and dhcp_net:
             dhcp_pools[cur_dhcp_pool] = (dhcp_net, dhcp_mask, dhcp_gw)
@@ -689,12 +1194,24 @@ def _extract_device_state(
             ):
                 st.shutdown = False
 
+    for iname, st in ifaces.items():
+        if st.crypto_map and st.crypto_map in crypto_maps:
+            crypto_maps[st.crypto_map].ports.append(iname)
+
     # 3. Server services (DHCP, DNS, AAA)
     srv = dev.services
     if srv is not None:
         for pool in srv.dhcp_pools:
             if pool.name and pool.network:
                 dhcp_pools[pool.name] = (pool.network, pool.mask, pool.default_router)
+                dhcp_pool_infos[pool.name] = _DhcpPoolInfo(
+                    name=pool.name,
+                    network=pool.network,
+                    mask=pool.mask,
+                    default_router=pool.default_router,
+                    dns_server=pool.dns_server,
+                    domain_name=pool.domain_name,
+                )
         for rec in srv.dns_records:
             if rec.name and rec.ip_address:
                 dns_records[rec.name] = rec.ip_address
@@ -717,14 +1234,80 @@ def _extract_device_state(
         "NTP/Update Calendar": "1" if ntp_cal else "0",
         "STP/RSTP": "1" if stp_rstp else "0",
     }
+    if enable_secret_val:
+        flat["Enable Secret"] = enable_secret_val
+    if trap_debug:
+        flat["Trap Debug"] = trap_debug
+    if ts_log:
+        flat["Logging/Service timestamp log"] = ts_log
+    if ts_debug:
+        flat["Logging/Service timestamp debug"] = ts_debug
+    if min_pwd_len:
+        flat["Security Password Min-Length"] = min_pwd_len
+    if domain_name:
+        flat["IP Domain Name"] = domain_name
+    if syslog_servers:
+        flat["SysLog/Server Addresses/Address"] = syslog_servers[0]
+    for idx, nsrv in enumerate(ntp_servers):
+        flat[f"NTP/NTP Server Information/Address{idx}"] = nsrv
+    for uname, uval in usernames.items():
+        flat[f"User Names/{uname}"] = uval
+    for acl_id, entries in acls.items():
+        flat[f"ACL/{acl_id}"] = "\n".join(entries)
+    for acl_id, ext_if in nat_inside_src.items():
+        flat[f"NAT/Inside Source List/{acl_id}"] = ext_if
+    for pname, pinfo in dhcp_pool_infos.items():
+        flat[f"DHCP Server/Pools/{pname}/Name"] = pinfo.name
+        if pinfo.network:
+            flat[f"DHCP Server/Pools/{pname}/Network Address"] = pinfo.network
+            flat[f"DHCP Server/Pools/{pname}/Start IP address"] = pinfo.network
+        if pinfo.mask:
+            flat[f"DHCP Server/Pools/{pname}/Subnet mask"] = pinfo.mask
+        if pinfo.default_router:
+            flat[f"DHCP Server/Pools/{pname}/Default Gateway"] = pinfo.default_router
+        if pinfo.dns_server:
+            flat[f"DHCP Server/Pools/{pname}/DNS Server"] = pinfo.dns_server
+        if pinfo.domain_name:
+            flat[f"DHCP Server/Pools/{pname}/Domain Name"] = pinfo.domain_name
+    for lo, hi in dhcp_excluded:
+        if lo == hi:
+            flat[f"DHCP Server/Excluded Addresses/{lo}"] = lo
+        else:
+            flat[f"DHCP Server/Excluded Addresses/{lo} {hi}"] = f"{lo} {hi}"
     if ssh_ver:
         flat["SSH Server/SSH Server Version"] = ssh_ver
     if vtp_domain:
         flat["VTP/Domain Name"] = vtp_domain
-    for pid, rid in ospf_router_ids.items():
-        flat[f"OSPF/{pid}/Router ID"] = rid
-    for pid, ac in ospf_auto_costs.items():
-        flat[f"OSPF/{pid}/Auto Cost"] = ac
+    for pid in ospf_pids | set(ospf_router_ids) | set(ospf_auto_costs) | set(ospf_passive_default) | set(ospf_passive_ifaces):
+        if pid in ospf_router_ids:
+            flat[f"OSPF/{pid}/Router ID"] = ospf_router_ids[pid]
+        if pid in ospf_auto_costs:
+            flat[f"OSPF/{pid}/Auto Cost"] = ospf_auto_costs[pid]
+        if ospf_default_info.get(pid):
+            flat[f"OSPF/{pid}/Default Information"] = "1"
+        def_p = ospf_passive_default.get(pid, False)
+        flat[f"OSPF/{pid}/Passive Interface/Default"] = "1" if def_p else "0"
+        p_map = ospf_passive_ifaces.get(pid, {})
+        for iname in set(ifaces) | set(p_map):
+            flat[f"OSPF/{pid}/Passive Interface/{iname}"] = (
+                "1" if p_map.get(iname, def_p) else "0"
+            )
+        for idx, (net_addr, wild, area) in enumerate(ospf_networks_ordered.get(pid, [])):
+            flat[f"OSPF/{pid}/Networks/Route{idx}"] = f"{net_addr} {wild} {area}"
+    for prio, pol in isakmp_policies.items():
+        for k, v in pol.items():
+            flat[f"IKE/Crypto ISAKMP Policy/{prio}/{k}"] = v
+    for ts_name, (ah, esp_auth, esp_enc) in transform_sets.items():
+        flat[f"IKE/Crypto Transform Sets/{ts_name}/Name"] = ts_name
+        flat[f"IKE/Crypto Transform Sets/{ts_name}/AH Transform"] = ah
+        flat[f"IKE/Crypto Transform Sets/{ts_name}/ESP Authentication Transform"] = esp_auth
+        flat[f"IKE/Crypto Transform Sets/{ts_name}/ESP Encryption Transform"] = esp_enc
+    for vname, pv in parser_views.items():
+        flat[f"Parser View/Views/{vname}/View name"] = pv.name
+        if pv.secret:
+            flat[f"Parser View/Views/{vname}/Secret"] = pv.secret
+        for cmd_id, raw_cmd in pv.commands.items():
+            flat[f"Parser View/Views/{vname}/Commands/{cmd_id}"] = raw_cmd
     if bgp_as:
         flat["BGP/Autonomous System"] = bgp_as
         if bgp_router_id:
@@ -753,6 +1336,10 @@ def _extract_device_state(
         flat[f"{prefix}/Access VLAN"] = st.access_vlan
         flat[f"{prefix}/Native VLAN"] = st.native_vlan
         flat[f"{prefix}/Voice Vlan"] = st.voice_vlan
+        if st.nat_mode:
+            flat[f"{prefix}/NAT"] = st.nat_mode
+        for helper_ip in st.dhcp_relays:
+            flat[f"{prefix}/Helper Address/{helper_ip}"] = helper_ip
         if st.switchport_mode:
             flat[f"{prefix}/Port Mode"] = "0" if st.switchport_mode == "trunk" else "1"
             flat[f"{prefix}/Dynamic Mode"] = {"trunk": "2", "access": "3"}.get(
@@ -802,6 +1389,15 @@ def _extract_device_state(
         aaa_clients=aaa_clients,
         custom_vars=custom_vars,
         flat_props=flat,
+        syslog_servers=syslog_servers,
+        ntp_servers=ntp_servers,
+        dhcp_excluded=dhcp_excluded,
+        dhcp_pool_infos=dhcp_pool_infos,
+        ospf_networks_ordered=ospf_networks_ordered,
+        isakmp_keys=isakmp_keys,
+        crypto_maps=crypto_maps,
+        server_dhcp_enabled=server_dhcp_enabled,
+        dhcp_enabled=dhcp_enabled,
     )
 
 
@@ -812,6 +1408,8 @@ def _category_for_path(rel_path: str) -> str:
     if rel_path.startswith("Ports/"):
         if "/Link to " in rel_path:
             return "Physical"
+        if rel_path.endswith("/NAT"):
+            return "Nat"
         if any(k in rel_path for k in ("VLAN", "Port Mode", "Dynamic Mode", "Trunk", "PortFast", "Bpdu")):
             return "Switching"
         return "Ip"
@@ -819,6 +1417,8 @@ def _category_for_path(rel_path: str) -> str:
         return "Switching"
     if rel_path.startswith(("OSPF", "Routes", "BGP", "EIGRP", "RIP")):
         return "Routing"
+    if rel_path.startswith("NAT"):
+        return "Nat"
     if rel_path.startswith(("ACL", "ACLV6", "IKE")):
         return "Acl"
     return "Other"
@@ -1119,9 +1719,115 @@ def _derive_rubric_checks(
     return delta_checks if delta_checks else all_checks
 
 
-def _lookup_actual_value(state: _DeviceState | None, path_key: str) -> str:
+def _lookup_actual_value(
+    state: _DeviceState | None,
+    path_key: str,
+    *,
+    expected: str = "",
+    label: str = "",
+) -> str:
     if state is None:
         return "<missing device>"
+    if path_key == "SysLog/Server Addresses/Address":
+        if expected and expected in state.syslog_servers:
+            return expected
+        return state.syslog_servers[0] if state.syslog_servers else ""
+    if path_key.startswith("NTP/NTP Server Information/Address"):
+        if expected and expected in state.ntp_servers:
+            return expected
+        return state.flat_props.get(path_key, "")
+    if path_key.startswith("OSPF/"):
+        parts = path_key.split("/")
+        if len(parts) == 4 and parts[2] == "Networks":
+            pid = parts[1]
+            if expected:
+                for n_addr, wild, area in state.ospf_networks.get(pid, set()):
+                    if f"{n_addr} {wild} {area}" == expected:
+                        return expected
+            return state.flat_props.get(path_key, "")
+        if len(parts) == 6 and parts[2] == "Network":
+            pid, net_addr, wild, area = parts[1], parts[3], parts[4], parts[5]
+            for p_nets in (state.ospf_networks.get(pid, set()), *[v for v in state.ospf_networks.values()]):
+                if (net_addr, wild, area) in p_nets:
+                    return area
+            return ""
+    if path_key.startswith("IKE/Crypto ISAKMP Key Address Pairs/"):
+        key_label = label.removeprefix("(deprecated) ")
+        if key_label and not key_label.isdigit():
+            for k, addr in state.isakmp_keys:
+                if k == key_label and addr == expected:
+                    return expected
+            for k, addr in state.isakmp_keys:
+                if k == key_label:
+                    return addr
+            return ""
+        if expected and any(addr == expected for _k, addr in state.isakmp_keys):
+            return expected
+        return state.isakmp_keys[0][1] if state.isakmp_keys else ""
+    if path_key.startswith("IKE/Crypto Map Sets/"):
+        rest = path_key[len("IKE/Crypto Map Sets/") :]
+        parts = rest.split("/")
+        if parts:
+            target_maps = (
+                [state.crypto_maps[parts[0]]]
+                if parts[0] in state.crypto_maps
+                else list(state.crypto_maps.values())
+            )
+            sub = "/".join(parts[1:])
+            if sub == "Name":
+                if expected and expected in state.crypto_maps:
+                    return expected
+                return target_maps[0].name if target_maps else ""
+            if sub == "Ports/Port" or sub.startswith("Ports/"):
+                all_ports = [p for cm in target_maps for p in cm.ports]
+                if expected and expected in all_ports:
+                    return expected
+                return all_ports[0] if all_ports else ""
+            if sub == "Sequence List/Sequence/Number":
+                seqs = [e.seq for cm in target_maps for e in cm.entries]
+                if expected and expected in seqs:
+                    return expected
+                return seqs[0] if seqs else ""
+            if sub == "Sequence List/Sequence/Match address":
+                addrs = [e.match_address for cm in target_maps for e in cm.entries if e.match_address]
+                if expected and expected in addrs:
+                    return expected
+                return addrs[0] if addrs else ""
+            if sub.startswith("Sequence List/Sequence/Peers/") and parts[-1] == "Address":
+                peers_list = [p for cm in target_maps for e in cm.entries for p in e.peers]
+                if expected and expected in peers_list:
+                    return expected
+                return peers_list[0] if peers_list else ""
+            if sub.startswith("Sequence List/Sequence/Transform Set/") and len(parts) >= 6:
+                ts_name = parts[4]
+                field_name = parts[-1]
+                if any(ts_name in e.transform_sets for cm in target_maps for e in cm.entries):
+                    return state.flat_props.get(f"IKE/Crypto Transform Sets/{ts_name}/{field_name}", "")
+                return ""
+        return ""
+    if path_key.startswith("DHCP Server/Excluded Addresses/"):
+        if path_key in state.flat_props:
+            return state.flat_props[path_key]
+        if expected:
+            try:
+                exp_ip = ipaddress.IPv4Address(expected)
+            except ValueError:
+                exp_ip = None
+            if exp_ip is not None:
+                for lo, hi in state.dhcp_excluded:
+                    try:
+                        if ipaddress.IPv4Address(lo) <= exp_ip <= ipaddress.IPv4Address(hi):
+                            return expected
+                    except ValueError:
+                        continue
+        return ""
+    if path_key.startswith("Parser View/Views/") and "/Commands/" in path_key:
+        if path_key in state.flat_props:
+            val = state.flat_props[path_key]
+            if expected and val.strip() == expected.strip():
+                return expected
+            return val
+        return ""
     if path_key in state.flat_props:
         return state.flat_props[path_key]
     if path_key.startswith("Routes/Static/"):
@@ -1133,14 +1839,6 @@ def _lookup_actual_value(state: _DeviceState | None, path_key: str) -> str:
             for s_net, s_mask, s_nh in state.static_routes:
                 if s_net == net_addr and s_mask == mask:
                     return s_nh
-        return ""
-    if path_key.startswith("OSPF/"):
-        parts = path_key.split("/")
-        if len(parts) == 6 and parts[2] == "Network":
-            pid, net_addr, wild, area = parts[1], parts[3], parts[4], parts[5]
-            for p_nets in (state.ospf_networks.get(pid, set()), *[v for v in state.ospf_networks.values()]):
-                if (net_addr, wild, area) in p_nets:
-                    return area
         return ""
     if path_key.startswith("DHCP/Pools/"):
         pname = path_key[len("DHCP/Pools/") :]
@@ -1241,7 +1939,7 @@ def grade_lab(
                 continue
             pts, fb = tree_meta.get((dname, path_key), (default_pts, ""))
             st = student_states.get(dname)
-            actual = _lookup_actual_value(st, path_key)
+            actual = _lookup_actual_value(st, path_key, expected=expected, label=label)
             ok = actual == expected
             items.append(
                 GradeItem(
@@ -1262,7 +1960,7 @@ def grade_lab(
             if allowed_cats is not None and cat.lower() not in allowed_cats:
                 continue
             st = student_states.get(dname)
-            actual = _lookup_actual_value(st, rel_path)
+            actual = _lookup_actual_value(st, rel_path, expected=expected, label=label)
             ok = actual == expected
             items.append(
                 GradeItem(

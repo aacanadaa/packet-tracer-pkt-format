@@ -170,3 +170,7 @@ class PktNode(BaseModel):
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"{type(self).__name__}(<{self.tag}>)"
+
+    def __str__(self) -> str:
+        return repr(self)
+

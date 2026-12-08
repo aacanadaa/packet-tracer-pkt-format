@@ -79,3 +79,39 @@ Empirical findings, root causes, and preventive checks established against **Cis
 * **Behavior:** When `<INITIALSETUP>` parses cleanly (no `</NODE><NODE>` truncation), either `<CLEAN_ACTIVITY>true</CLEAN_ACTIVITY>` or `<LOAD_INIT_TREE>true</LOAD_INIT_TREE>` causes PT 9.0.1 to initialize the student workspace from embedded network block `[1]` (initial). Setting **both** to `false` opens the saved working state in block `[0]` (needed when opening pre-solved/in-progress `.pka` snapshots).
 * **Additional hygiene when editing existing `.pka` templates:** Strip stale non-existent device entries from `<LOCKINGTREE>` and reset negative `<ACTIVITY COUNTDOWNLEFT>` values if present.
 * **Tooling:** [`tools/activity.py`](../tools/activity.py) now provides `Activity.set_load_init_tree(flag)` alongside `Activity.set_clean_activity(flag)`.
+
+---
+
+## 8. Extended PT 9.0.1 `<COMPARISONS>` Grading Parity & DHCP Client Resolution
+
+* **Symptoms & observed PT 9.0.1 behavior:**
+  * Earlier releases extracted only basic interface IPs, VLANs, switchport modes, static routes, OSPF `Router ID`/`Auto Cost`/rubric networks, and BGP globals—missing NAT (`Ports/<iface>/NAT`, `NAT/Inside Source List/<acl>`), `Helper Address`, `Enable Secret`, `Trap Debug`, `Logging/Service timestamp log`/`debug`, `Security Password Min-Length`, `IP Domain Name`, `SysLog/Server Addresses/Address`, `User Names/<user>`, numbered & named `ACL/<id>`, IOS DHCP pools & `Excluded Addresses`, OSPF `Passive Interface` (`default`, per-port, and `no passive-interface`) and order-independent `Networks/RouteN`, `Parser View`, `NTP/NTP Server Information`, and IKE/IPSec VPN nodes.
+  * **Cisco IOS `hash sha` default:** Under `crypto isakmp policy <n>`, Cisco IOS omits `hash sha` from `show running-config` because `SHA` is the default (`Encryption` defaults to `des`, `Authentication type` to `RSA Signature`, `Group` to `1`, `Lifetime` to `86400`). Requiring an explicit `hash` line falsely marked `Hash algorithm` missing.
+  * **Parser View leading space:** PT 9.0.1 stores `Commands` `nodeValue` with its leading configuration-line space (e.g. `" commands exec include all ping"`).
+  * **DHCP-enabled end devices (`PORT_DHCP_ENABLE=true`):** PT saves DHCP hosts with empty `<IP/>` and `<GATEWAY/>` in `.pka` snapshots and grades **Default Gateway** and **DNS Server** from the reachable DHCP pool (local router IOS pool, remote router pool via `ip helper-address`, or enabled `Server-PT` DHCP pool in the same L2 broadcast domain), while keeping `<ENGINE><GATEWAY>` strict precedence for static hosts (`PORT_DHCP_ENABLE=false`).
+* **Fix & Safeguard:**
+  * Expanded `pkt_core.grade` (`_extract_device_state`, `_extract_network_state`, `_lookup_actual_value`, `_category_for_path`, and `GradeReport.passed_items`) and `tools/scoring.derive_values()` with full parity across all of these families plus L2-scoped DHCP client gateway/DNS resolution.
+
+---
+
+## 9. XML 1.0 Control Bytes in `<ACTIVITY VALUE="...">` & Multi-Network `.pka` Scoping
+
+* **Symptoms:**
+  * PT 9.0.1 writes raw ASCII control bytes (`0x01`, `0x11`, `0x02`) inside `<ACTIVITY VALUE="...">` alongside `\x03` in `banner motd ^C` and NUL terminators in legacy files. Standard `xml.etree.ElementTree.fromstring()` calls in `pkt_core.builder.lab` (`parse_devices`, `harvest_modules`, `Lab.__init__`), `tools/audit_links.py`, `tools/check_layout.py`, `tools/repack_layout.py`, `tools/check_readability.py`, and `tools/scoring.py` crashed with `ParseError: not well-formed (invalid token)`.
+  * `tools/audit_links.py` and `tools/check_readability.py` iterated `.iter("DEVICE")` / `.iter("LINK")` over the root `<PACKETTRACER5_ACTIVITY>`, mixing all three embedded `<PACKETTRACER5>` networks (`[0]`, `[1]`, `[2]`) and triple-counting cables/devices; `audit_links.parse_config()` also lacked indentation checks and did not stop at `end`.
+* **Fix & Safeguard:**
+  * Added `strip_xml10_invalid()` in `src/pkt_core/builder/lab.py` (removing XML-1.0-illegal control characters and lone surrogates solely for read-only ElementTree parsing) and wired it into `parse_devices()`, `harvest_modules()`, `Lab.__init__()`, `tools/audit_links.py`, `tools/repack_layout.py`, `tools/check_readability.py`, and `tools/scoring.py`.
+  * Scoped `tools/audit_links.py` (`audit_xml`, `audit_file`, `_audit`) and `tools/check_readability.py` (`analyse`) to `network_index=0` (working network) on `.pka` activities, and updated `audit_links.parse_config()` to track line indentation and stop at `end`.
+
+---
+
+## 10. Activity Working-Network Updates, Surrogate-Safe Binary Fidelity, & `PktNode.__str__`
+
+* **Symptoms:**
+  * `tools/activity.py` decoded `.pka` payloads with strict UTF-8 and hardcoded `<PACKETTRACER5>`/`<PACKETTRACER5_ACTIVITY>` checks without attribute tolerance, failing on raw bytes inside `<ACTIVITY VALUE="...">` or IOS banners, and had no helper to replace working block `[0]` without overwriting initial block `[1]`.
+  * `tools/repack_layout.py` decoded with `errors="replace"`, corrupting non-UTF-8 raw bytes when re-encoding.
+  * `str(PktNode)` returned `""` for every `Device`, `Link`, `Port`, `Cable`, and `Lab` because `PktNode` inherits `pydantic.BaseModel.__str__` while storing its tree in `PrivateAttr`.
+* **Fix & Safeguard:**
+  * Updated [`tools/activity.py`](../tools/activity.py) with `Activity.set_working_network()`, `Activity.set_networks(..., working_xml=None)`, attribute-tolerant `<PACKETTRACER5\b[^>]*>` / `<PACKETTRACER5_ACTIVITY` matching, and `errors="surrogateescape"` across `tools/activity.py` and `tools/repack_layout.py`.
+  * Added `PktNode.__str__` returning `repr(self)` in [`src/pkt_core/models/base.py`](../src/pkt_core/models/base.py).
+
