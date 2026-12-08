@@ -60,6 +60,7 @@ for _p in (str(ROOT), str(ROOT / "tools"), str(ROOT / "src")):
         sys.path.insert(0, _p)
 
 from pkt_core import decode_bytes          # noqa: E402
+from pkt_core.builder.lab import strip_xml10_invalid  # noqa: E402
 
 __all__ = ["audit_xml", "audit_file", "main"]
 
@@ -97,13 +98,20 @@ def parse_config(dev: ET.Element) -> dict[str, dict]:
         return out
     cur = None
     for line in rc.findall("LINE"):
-        s = (line.text or "").strip()
-        m = IFACE_RE.match(s)
-        if m:
-            cur = m.group(1)
-            out[cur] = {"shutdown": False, "routed": False, "trunk": False,
-                        "access_vlan": None, "has_ip": False, "no_switchport": False,
-                        "lines": 0}
+        raw = line.text or ""
+        s = raw.strip()
+        if not s or s == "!":
+            continue
+        if not raw.startswith(" "):
+            if s.lower() == "end":
+                break
+            cur = None
+            m = IFACE_RE.match(s)
+            if m:
+                cur = m.group(1)
+                out[cur] = {"shutdown": False, "routed": False, "trunk": False,
+                            "access_vlan": None, "has_ip": False, "no_switchport": False,
+                            "lines": 0}
             continue
         if cur is None:
             continue
@@ -128,20 +136,29 @@ def parse_config(dev: ET.Element) -> dict[str, dict]:
     return out
 
 
-def audit_xml(root: ET.Element) -> list[dict]:
+def _scope_network(root: ET.Element, network_index: int = 0) -> ET.Element:
+    if str(root.tag).upper().endswith("_ACTIVITY") or root.find("PACKETTRACER5") is not None:
+        pkts = root.findall("PACKETTRACER5")
+        if 0 <= network_index < len(pkts):
+            return pkts[network_index]
+    return root
+
+
+def audit_xml(root: ET.Element, network_index: int = 0) -> list[dict]:
     """Return every link endpoint whose configuration would not bring it up."""
-    findings, _links = _audit(root)
+    findings, _links = _audit(root, network_index=network_index)
     return findings
 
 
-def audit_file(path: Path) -> tuple[list[dict], int]:
+def audit_file(path: Path, network_index: int = 0) -> tuple[list[dict], int]:
     raw = path.read_bytes()
     xml = raw if raw[:1] == b"<" else decode_bytes(raw).xml
-    findings, links = _audit(ET.fromstring(xml))
+    findings, links = _audit(ET.fromstring(strip_xml10_invalid(xml)), network_index=network_index)
     return findings, len(links)
 
 
-def _audit(root: ET.Element) -> tuple[list[dict], list[dict]]:
+def _audit(root: ET.Element, network_index: int = 0) -> tuple[list[dict], list[dict]]:
+    root = _scope_network(root, network_index=network_index)
     devs = {d.findtext("ENGINE/SAVE_REF_ID"): d for d in root.iter("DEVICE")}
     name_of = {sid: (d.findtext("ENGINE/NAME") or "?") for sid, d in devs.items()}
     model_attr = {sid: model_of(d) for sid, d in devs.items()}

@@ -64,6 +64,20 @@ from typing import NamedTuple
 from pkt_core.codec.container import decode, decode_bytes, encode
 from pkt_core.resources import load_device_templates, load_network_seed
 
+_XML10_INVALID_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
+
+
+def strip_xml10_invalid(xml: str | bytes) -> str:
+    """Return ``xml`` as ``str`` with XML 1.0 illegal control characters removed.
+
+    Use only for read-only ``xml.etree.ElementTree`` inspection; never feed
+    the stripped text back into a container writer (use lossless byte views
+    when preserving raw banners or activity attributes).
+    """
+    text = xml.decode("utf-8", "replace") if isinstance(xml, bytes) else xml
+    return _XML10_INVALID_RE.sub("", text)
+
+
 
 # --------------------------------------------------------------------------- #
 # harvesting device / module templates from existing .pkt files
@@ -187,7 +201,7 @@ def harvest_modules(
             break
         try:
             xml = decode(f, verify_tag=False).xml
-            root = ET.fromstring(xml)
+            root = ET.fromstring(strip_xml10_invalid(xml))
         except Exception:
             continue
         for slot_el in root.iter("SLOT"):
@@ -390,9 +404,7 @@ class Placement(NamedTuple):
 
 def parse_devices(xml: str | bytes) -> list[Device]:
     """Return every NETWORK device of a decoded lab, in document order."""
-    if isinstance(xml, bytes):
-        xml = xml.decode("utf-8", "replace")
-    root = ET.fromstring(xml)
+    root = ET.fromstring(strip_xml10_invalid(xml))
     devs = root.find("NETWORK/DEVICES")
     if devs is None:
         devs = root.find(".//NETWORK/DEVICES")
@@ -657,7 +669,10 @@ class Lab:
             models, bundled_modules = load_device_templates()
             if modules is None:
                 modules = bundled_modules
-        self.base = ET.fromstring(xml)
+        try:
+            self.base = ET.fromstring(xml)
+        except ET.ParseError:
+            self.base = ET.fromstring(strip_xml10_invalid(xml))
         net = self.base.find("NETWORK")
         devs = net.find("DEVICES") if net is not None else None
         if net is None or devs is None:

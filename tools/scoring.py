@@ -29,6 +29,11 @@ import xml.etree.ElementTree as ET
 SCAFFOLD_HEAD = {"Instruction", "Resource", "ConnectivityTests", "CodeTesting"}
 SCAFFOLD_TAIL = {"Remote Network", "Remote Networks", "Encircling Tests"}
 SCAFFOLD_NAMES = SCAFFOLD_HEAD | SCAFFOLD_TAIL
+_XML10_INVALID_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
+
+
+def _strip_xml10_invalid(text):
+    return _XML10_INVALID_RE.sub("", text)
 
 
 def _section(xml, tag):
@@ -108,7 +113,7 @@ def from_template(template_xml, devices=None, overrides=None, rename=None):
     overrides = overrides or {}
 
     def build(tag, with_scaffold):
-        seg = _section(template_xml, tag)
+        seg = _strip_xml10_invalid(_section(template_xml, tag))
         root = ET.fromstring(seg)
         net = _net_node(root)
         if net is None:
@@ -175,6 +180,18 @@ def _unescape_line(line):
     )
 
 
+_LOG_LEVELS = {
+    "emergencies": "0",
+    "alerts": "1",
+    "critical": "2",
+    "errors": "3",
+    "warnings": "4",
+    "notifications": "5",
+    "informational": "6",
+    "debugging": "7",
+}
+
+
 def derive_values(answer_xml):
     """Return ``{device_name: {item_id_or_path: expected_value}}`` from a decoded
     answer network (IOS running-config + end-device port/engine settings)."""
@@ -198,16 +215,30 @@ def derive_values(answer_xml):
         if rc:
             cur_iface = None
             cur_bgp = False
+            cur_ospf = None
+            cur_pool = None
+            cur_acl = None
+            cur_isakmp_pol = None
+            cur_view = None
             iface_ip_seen = set()
             iface_shut = {}
             iface_no_shut = set()
+            acls = {}
+            ospf_route_idx = {}
             for raw_line in re.findall(r"<LINE>(.*?)</LINE>", rc.group(1), re.S):
                 line = _unescape_line(raw_line)
                 stripped = line.strip()
+                if not stripped or stripped == "!":
+                    continue
                 low_s = stripped.lower()
                 if not line.startswith(" "):
                     cur_iface = None
                     cur_bgp = False
+                    cur_ospf = None
+                    cur_pool = None
+                    cur_acl = None
+                    cur_isakmp_pol = None
+                    cur_view = None
                     if low_s == "end":
                         break
                     mh = re.match(r"hostname\s+(\S+)$", stripped, re.I)
@@ -218,8 +249,79 @@ def derive_values(answer_xml):
                     if mi:
                         cur_iface = _canonical_iface(mi.group(1))
                         continue
+                    mes = re.match(
+                        r"enable\s+secret\s+(?:level\s+\d+\s+)?(?:[045789]\s+)?(\S.*)$",
+                        stripped,
+                        re.I,
+                    )
+                    if mes:
+                        vals["Enable Secret"] = mes.group(1).strip()
+                        continue
                     if low_s == "service password-encryption":
                         vals["Service Password Encryption"] = "1"
+                        continue
+                    if low_s.startswith("service timestamps log"):
+                        vals["Logging/Service timestamp log"] = "1"
+                        continue
+                    if low_s.startswith("no service timestamps log"):
+                        vals["Logging/Service timestamp log"] = "0"
+                        continue
+                    if low_s.startswith("service timestamps debug"):
+                        vals["Logging/Service timestamp debug"] = "1"
+                        continue
+                    if low_s.startswith("no service timestamps debug"):
+                        vals["Logging/Service timestamp debug"] = "0"
+                        continue
+                    mlt = re.match(r"logging\s+trap\s+(\S+)$", stripped, re.I)
+                    if mlt:
+                        lvl = mlt.group(1).lower()
+                        vals["Trap Debug"] = _LOG_LEVELS.get(lvl, lvl if lvl.isdigit() else "")
+                        continue
+                    mlh = re.match(r"logging\s+(?:host\s+)?(\d+\.\d+\.\d+\.\d+)$", stripped, re.I)
+                    if mlh:
+                        vals.setdefault("SysLog/Server Addresses/Address", mlh.group(1))
+                        continue
+                    mml = re.match(r"security\s+passwords\s+min-length\s+(\d+)$", stripped, re.I)
+                    if mml:
+                        vals["Security Password Min-Length"] = mml.group(1)
+                        continue
+                    mdn = re.match(r"ip\s+domain[- ]name\s+(\S+)$", stripped, re.I)
+                    if mdn:
+                        vals["IP Domain Name"] = mdn.group(1)
+                        continue
+                    musr = re.match(
+                        r"username\s+(\S+)\s+(?:privilege\s+\d+\s+)?(?:secret|password)\s+(?:[045789]\s+)?(\S+)$",
+                        stripped,
+                        re.I,
+                    )
+                    if musr:
+                        vals[f"User Names/{musr.group(1)}"] = f"{musr.group(1)} {musr.group(2)}"
+                        continue
+                    macl = re.match(r"access-list\s+(\S+)\s+(.+)$", stripped, re.I)
+                    if macl:
+                        acls.setdefault(macl.group(1), []).append(macl.group(2).strip())
+                        continue
+                    mnacl = re.match(r"ip\s+access-list\s+(?:standard|extended)\s+(\S+)$", stripped, re.I)
+                    if mnacl:
+                        cur_acl = mnacl.group(1)
+                        acls.setdefault(cur_acl, [])
+                        continue
+                    if low_s.startswith("ip dhcp pool "):
+                        cur_pool = stripped.split(None, 3)[3].strip()
+                        vals[f"DHCP Server/Pools/{cur_pool}/Name"] = cur_pool
+                        continue
+                    mex = re.match(
+                        r"ip\s+dhcp\s+excluded-address\s+(\d+\.\d+\.\d+\.\d+)(?:\s+(\d+\.\d+\.\d+\.\d+))?$",
+                        stripped,
+                        re.I,
+                    )
+                    if mex:
+                        if mex.group(2):
+                            vals[f"DHCP Server/Excluded Addresses/{mex.group(1)} {mex.group(2)}"] = (
+                                f"{mex.group(1)} {mex.group(2)}"
+                            )
+                        else:
+                            vals[f"DHCP Server/Excluded Addresses/{mex.group(1)}"] = mex.group(1)
                         continue
                     if low_s == "aaa new-model":
                         vals["AAA/New-model"] = "1"
@@ -244,10 +346,46 @@ def derive_values(answer_xml):
                     if low_s == "ip routing":
                         vals["Routes/IP Routing"] = "1"
                         continue
+                    mospf = re.match(r"router\s+ospf\s+(\S+)$", stripped, re.I)
+                    if mospf:
+                        cur_ospf = mospf.group(1)
+                        ospf_route_idx.setdefault(cur_ospf, 0)
+                        continue
                     mbgp = re.match(r"router\s+bgp\s+(\d+)$", stripped, re.I)
                     if mbgp:
                         cur_bgp = True
                         vals["BGP/Autonomous System"] = mbgp.group(1)
+                        continue
+                    mpol = re.match(r"crypto\s+isakmp\s+policy\s+(\d+)$", stripped, re.I)
+                    if mpol:
+                        cur_isakmp_pol = mpol.group(1)
+                        vals[f"IKE/Crypto ISAKMP Policy/{cur_isakmp_pol}/Number"] = cur_isakmp_pol
+                        vals[f"IKE/Crypto ISAKMP Policy/{cur_isakmp_pol}/Authentication type"] = "RSA Signature"
+                        vals[f"IKE/Crypto ISAKMP Policy/{cur_isakmp_pol}/Hash algorithm"] = "SHA"
+                        vals[f"IKE/Crypto ISAKMP Policy/{cur_isakmp_pol}/Encryption"] = "des"
+                        vals[f"IKE/Crypto ISAKMP Policy/{cur_isakmp_pol}/Group"] = "1"
+                        vals[f"IKE/Crypto ISAKMP Policy/{cur_isakmp_pol}/Lifetime"] = "86400"
+                        continue
+                    mkey = re.match(r"crypto\s+isakmp\s+key\s+(\S+)\s+address\s+(\d+\.\d+\.\d+\.\d+)", stripped, re.I)
+                    if mkey:
+                        vals[f"IKE/Crypto ISAKMP Key Address Pairs/{mkey.group(1)}"] = mkey.group(2)
+                        continue
+                    mts = re.match(r"crypto\s+ipsec\s+transform-set\s+(\S+)\s+(.+)$", stripped, re.I)
+                    if mts:
+                        ts_name = mts.group(1)
+                        toks = [t.lower() for t in mts.group(2).split()]
+                        ah = "1" if "ah-md5-hmac" in toks else ("2" if "ah-sha-hmac" in toks else ("3" if "ah-sha256-hmac" in toks else "0"))
+                        ea = "1" if "esp-md5-hmac" in toks else ("2" if "esp-sha-hmac" in toks else ("3" if "esp-sha256-hmac" in toks else "0"))
+                        ee = "1" if "esp-des" in toks else ("2" if "esp-3des" in toks else ("3" if "esp-aes" in toks else ("4" if "esp-null" in toks else "0")))
+                        vals[f"IKE/Crypto Transform Sets/{ts_name}/Name"] = ts_name
+                        vals[f"IKE/Crypto Transform Sets/{ts_name}/AH Transform"] = ah
+                        vals[f"IKE/Crypto Transform Sets/{ts_name}/ESP Authentication Transform"] = ea
+                        vals[f"IKE/Crypto Transform Sets/{ts_name}/ESP Encryption Transform"] = ee
+                        continue
+                    mpv = re.match(r"parser\s+view\s+(\S+)$", stripped, re.I)
+                    if mpv:
+                        cur_view = mpv.group(1)
+                        vals[f"Parser View/Views/{cur_view}/View name"] = cur_view
                         continue
                     continue
                 if cur_bgp:
@@ -259,6 +397,73 @@ def derive_values(answer_xml):
                     elif low_s == "no synchronization":
                         vals["BGP/Synchronization"] = "0"
                     continue
+                if cur_ospf is not None:
+                    mrid = re.match(r"router-id\s+(\S+)$", stripped, re.I)
+                    if mrid:
+                        vals[f"OSPF/{cur_ospf}/Router ID"] = mrid.group(1)
+                    elif low_s.startswith("auto-cost reference-bandwidth "):
+                        vals[f"OSPF/{cur_ospf}/Auto Cost"] = stripped.split()[-1]
+                    elif low_s.startswith("passive-interface "):
+                        pi = _canonical_iface(stripped.split(None, 1)[1])
+                        vals[f"OSPF/{cur_ospf}/Passive Interface/{pi}"] = "1"
+                    elif low_s.startswith("no passive-interface "):
+                        parts = stripped.split(None, 2)
+                        if len(parts) >= 3:
+                            pi = _canonical_iface(parts[2])
+                            vals[f"OSPF/{cur_ospf}/Passive Interface/{pi}"] = "0"
+                    else:
+                        mn = re.match(
+                            r"network\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)\s+area\s+(\S+)$",
+                            stripped,
+                            re.I,
+                        )
+                        if mn:
+                            ridx = ospf_route_idx[cur_ospf]
+                            ospf_route_idx[cur_ospf] = ridx + 1
+                            vals[f"OSPF/{cur_ospf}/Networks/Route{ridx}"] = (
+                                f"{mn.group(1)} {mn.group(2)} {mn.group(3)}"
+                            )
+                    continue
+                if cur_pool is not None:
+                    if low_s.startswith("network "):
+                        parts = stripped.split()
+                        if len(parts) >= 3:
+                            vals[f"DHCP Server/Pools/{cur_pool}/Network Address"] = parts[1]
+                            vals[f"DHCP Server/Pools/{cur_pool}/Start IP address"] = parts[1]
+                            vals[f"DHCP Server/Pools/{cur_pool}/Subnet mask"] = parts[2]
+                    elif low_s.startswith("default-router "):
+                        vals[f"DHCP Server/Pools/{cur_pool}/Default Gateway"] = stripped.split()[1]
+                    elif low_s.startswith("dns-server "):
+                        vals[f"DHCP Server/Pools/{cur_pool}/DNS Server"] = stripped.split()[1]
+                    elif low_s.startswith("domain-name "):
+                        vals[f"DHCP Server/Pools/{cur_pool}/Domain Name"] = stripped.split(None, 1)[1].strip()
+                    continue
+                if cur_acl is not None:
+                    acls.setdefault(cur_acl, []).append(stripped)
+                    continue
+                if cur_isakmp_pol is not None:
+                    if low_s.startswith("encr ") or low_s.startswith("encryption "):
+                        vals[f"IKE/Crypto ISAKMP Policy/{cur_isakmp_pol}/Encryption"] = stripped.split(None, 1)[1].strip().lower()
+                    elif low_s.startswith("hash "):
+                        vals[f"IKE/Crypto ISAKMP Policy/{cur_isakmp_pol}/Hash algorithm"] = stripped.split(None, 1)[1].strip().upper()
+                    elif low_s.startswith("authentication "):
+                        av = stripped.split(None, 1)[1].strip().lower()
+                        vals[f"IKE/Crypto ISAKMP Policy/{cur_isakmp_pol}/Authentication type"] = (
+                            "PreShare Key" if "pre-share" in av else "RSA Signature"
+                        )
+                    elif low_s.startswith("group "):
+                        vals[f"IKE/Crypto ISAKMP Policy/{cur_isakmp_pol}/Group"] = stripped.split(None, 1)[1].strip()
+                    elif low_s.startswith("lifetime "):
+                        vals[f"IKE/Crypto ISAKMP Policy/{cur_isakmp_pol}/Lifetime"] = stripped.split(None, 1)[1].strip()
+                    continue
+                if cur_view is not None:
+                    if low_s.startswith("secret "):
+                        ms = re.match(r"secret\s+(?:[045789]\s+)?(\S+)$", stripped, re.I)
+                        if ms:
+                            vals[f"Parser View/Views/{cur_view}/Secret"] = ms.group(1)
+                    elif low_s.startswith("commands "):
+                        vals[f"Parser View/Views/{cur_view}/Commands/{stripped}"] = line.rstrip("\r\n")
+                    continue
                 if cur_iface is None:
                     continue
                 ma = re.match(r"ip\s+address\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)$", stripped, re.I)
@@ -266,6 +471,16 @@ def derive_values(answer_xml):
                     vals[f"Ports/{cur_iface}/IP Address"] = ma.group(1)
                     vals[f"Ports/{cur_iface}/Subnet Mask"] = ma.group(2)
                     iface_ip_seen.add(cur_iface)
+                    continue
+                if low_s == "ip nat inside":
+                    vals[f"Ports/{cur_iface}/NAT"] = "1"
+                    continue
+                if low_s == "ip nat outside":
+                    vals[f"Ports/{cur_iface}/NAT"] = "2"
+                    continue
+                if low_s.startswith("ip helper-address "):
+                    hip = stripped.split()[-1]
+                    vals[f"Ports/{cur_iface}/Helper Address/{hip}"] = hip
                     continue
                 if low_s == "no shutdown":
                     iface_no_shut.add(cur_iface)
@@ -287,6 +502,8 @@ def derive_values(answer_xml):
                     elif mode_kw == "access":
                         vals[f"Ports/{cur_iface}/Dynamic Mode"] = "3"
                         vals[f"Ports/{cur_iface}/Port Mode"] = "1"
+            for acl_id, entries in acls.items():
+                vals[f"ACL/{acl_id}"] = "\n".join(entries)
             for iface in iface_ip_seen | iface_no_shut | set(iface_shut):
                 is_nondefault_svi = iface.lower().startswith("vlan") and iface.lower() != "vlan1"
                 if iface in iface_no_shut or (
@@ -353,8 +570,8 @@ def harvest_shapes(activity_xmls):
         if isinstance(xml, bytes):
             xml = xml.decode("utf-8", "replace")
         try:
-            init_root = ET.fromstring(_section(xml, "INITIALSETUP"))
-            comp_root = ET.fromstring(_section(xml, "COMPARISONS"))
+            init_root = ET.fromstring(_strip_xml10_invalid(_section(xml, "INITIALSETUP")))
+            comp_root = ET.fromstring(_strip_xml10_invalid(_section(xml, "COMPARISONS")))
         except (ET.ParseError, ValueError):
             continue
         inet, cnet = init_root.find("NODE"), comp_root.find("NODE")
