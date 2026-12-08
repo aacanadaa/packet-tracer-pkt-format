@@ -11,6 +11,22 @@ container images are unified under standard `v*` tags (`v2.0.0`). Earlier
 `0.3.0`–`0.4.3` library releases were tagged `sdk-v0.*` because `v1.2.0` and
 `v1.3.0` had previously been used for revisions of `SKILL.md`.
 
+## [3.2.0] — 2026-12-08
+
+### Added
+
+- **Extended IOS/VPN/NAT/ACL/DHCP/OSPF/Syslog/Parser-View grading parity (`pkt_core.grade`, `tools/scoring.py`)**: Added extractors and rubric value derivation for `Enable Secret`, `Trap Debug`, `Logging/Service timestamp log`, `Security Password Min-Length`, `IP Domain Name`, `SysLog/Server Addresses/*`, `NTP/NTP Server Information/*`, `User Names/*`, `ACL/*`, `NAT/Inside Source List/*` (with `"Nat"` category mapping), `Ports/<iface>/NAT`, `Ports/<iface>/Helper Address/*`, `DHCP Server/Pools/*`, `DHCP Server/Excluded Addresses/*`, `OSPF/<pid>/Default Information`, `OSPF/<pid>/Passive Interface/*`, `OSPF/<pid>/Networks/*`, `IKE/*` (`Crypto ISAKMP Policy` including IOS default `Hash algorithm: "SHA"`, `Crypto ISAKMP Key Address Pairs`, `Crypto Transform Sets`, `Crypto Map Sets`), and `Parser View/Views/*` (`View name`, `Secret`, `Commands`) (`b6ffb3c`).
+- **Working-network update API (`tools/activity.py`)**: Added `Activity.set_working_network()` and `working_xml` support in `Activity.set_networks()` to replace only block `[0]` while preserving blocks `[1]`/`[2]` and raw `<ACTIVITY>` attributes (`b6ffb3c`).
+- **API ergonomics (`pkt_core.grade`, `pkt_core.models.base`)**: Added `GradeReport.passed_items` property and `PktNode.__str__()` returning `repr(self)` (`b6ffb3c`).
+- **Regression tests & documentation (`tests/test_pt901_fixes.py`, `docs/PT901_COMPATIBILITY.md`)**: Documented §§8–10 and added regression tests for extended IOS extractors, L2-BFS DHCP resolution, XML 1.0 control-char handling, `.pka` block scoping, and `Activity.set_working_network()` (`b6ffb3c`).
+
+### Fixed
+
+- **DHCP-enabled client gateway & DNS resolution (`pkt_core.grade`)**: Registered `PORT_DHCP_ENABLE=true` end-device ports even before lease assignment and resolved `Default Gateway` / `DNS Server` via L2 BFS through powered switches and `ip helper-address` relays to reachable DHCP pools while keeping static-port precedence strict (`b6ffb3c`).
+- **Order-insensitive `.pka` comparisons (`pkt_core.grade`)**: Matched `SysLog/Server Addresses`, `NTP/NTP Server Information`, `OSPF/*/Networks/RouteN`, and `Crypto ISAKMP Key Address Pairs` against the full extracted item set/list (`b6ffb3c`).
+- **XML 1.0 control characters & byte preservation (`pkt_core.builder.lab`, `tools/activity.py`, `tools/audit_links.py`, `tools/repack_layout.py`, `tools/check_readability.py`, `tools/scoring.py`)**: Added `strip_xml10_invalid()` for read-only ElementTree parsing of Packet Tracer XML containing raw control bytes (`0x01`/`0x11`/`0x02`/`0x03`), and used `surrogateescape` in `activity.py` and `repack_layout.py` to keep raw `<ACTIVITY>` bytes intact (`b6ffb3c`).
+- **`.pka` multi-network scoping & IOS config parsing (`tools/audit_links.py`, `tools/check_readability.py`, `tools/activity.py`)**: Scoped `.pka` device/link traversal to working network `[0]` (fixing 3× link double-counting and `SAVE_REF_ID` collisions), stopped `audit_links.parse_config()` at top-level `end` with indentation checks, and widened `Activity` `<PACKETTRACER5\b[^>]*>` / `<PACKETTRACER5_ACTIVITY` matching (`b6ffb3c`).
+
 ## [3.1.1] — 2026-11-28
 
 ### Added
