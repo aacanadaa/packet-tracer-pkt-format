@@ -74,7 +74,7 @@ def _mask_coordinates(xml: str) -> str:
 
 def _engine_power_counts(xml: str) -> dict[str, int]:
     """Count device-level <ENGINE><POWER> states (port POWER excluded)."""
-    root = lab_api.ET.fromstring(xml)
+    root = lab_api.ET.fromstring(lab_api.strip_xml10_invalid(xml))
     devs = root.find("NETWORK/DEVICES")
     if devs is None:
         devs = root.find(".//NETWORK/DEVICES")
@@ -100,14 +100,14 @@ def _read(path: Path) -> tuple[str, str, bool]:
     """Return (xml_text, container_format, is_container)."""
     raw = path.read_bytes()
     if raw[:1] == b"<" or raw.lstrip()[:1] == b"<":
-        return raw.decode("utf-8", "replace"), "pkt", False
+        return raw.decode("utf-8", "surrogateescape"), "pkt", False
     c = lab_api.decode_bytes(raw)
-    return c.xml.decode("utf-8", "replace"), c.format_name, True
+    return c.xml.decode("utf-8", "surrogateescape"), c.format_name, True
 
 
 def _write(path: Path, xml: str, fmt: str, container: bool) -> None:
-    data = (lab_api.encode_bytes(xml.encode("utf-8"), fmt) if container
-            else xml.encode("utf-8"))
+    raw = xml.encode("utf-8", "surrogateescape")
+    data = lab_api.encode_bytes(raw, fmt) if container else raw
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
 
