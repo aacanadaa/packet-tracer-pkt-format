@@ -37,11 +37,12 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-for _p in (str(ROOT), str(ROOT / "tools")):
+for _p in (str(ROOT / "src"), str(ROOT), str(ROOT / "tools")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 from pkt_core import decode_bytes          # noqa: E402
+from pkt_core.builder.lab import strip_xml10_invalid  # noqa: E402
 
 
 def _cross(p, p2, q, q2) -> bool:
@@ -54,7 +55,11 @@ def _cross(p, p2, q, q2) -> bool:
     return o1 != o2 and o3 != o4
 
 
-def analyse(root: ET.Element, band_tol: int = 120) -> dict:
+def analyse(root: ET.Element, band_tol: int = 120, network_index: int = 0) -> dict:
+    if str(root.tag).upper().endswith("_ACTIVITY") or root.find("PACKETTRACER5") is not None:
+        pkts = root.findall("PACKETTRACER5")
+        if 0 <= network_index < len(pkts):
+            root = pkts[network_index]
     pos: dict[str, tuple[int, int]] = {}
     for d in root.iter("DEVICE"):
         nm = d.findtext("ENGINE/NAME")
@@ -151,7 +156,9 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     raw = a.lab.read_bytes()
-    root = ET.fromstring(raw if raw[:1] == b"<" else decode_bytes(raw).xml)
+    root = ET.fromstring(
+        strip_xml10_invalid(raw if raw[:1] == b"<" else decode_bytes(raw).xml)
+    )
     r = analyse(root, band_tol=a.band_tol)
 
     print(f"lab       : {a.lab.name}")
