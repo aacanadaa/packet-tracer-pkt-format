@@ -359,14 +359,22 @@ class Device(PktNode):
     @property
     def running_config(self) -> list[bytes]:
         """IOS running configuration lines (``<ENGINE><RUNNINGCONFIG><LINE>``) as raw bytes."""
+        return self._ios_config_lines("RUNNINGCONFIG")
+
+    @property
+    def startup_config(self) -> list[bytes]:
+        """IOS startup configuration lines (``<ENGINE><STARTUPCONFIG><LINE>``) as raw bytes."""
+        return self._ios_config_lines("STARTUPCONFIG")
+
+    def _ios_config_lines(self, section: str) -> list[bytes]:
         engine = self.engine
         if engine is None:
             return []
-        rc = engine.find("RUNNINGCONFIG")
-        if rc is None:
+        cfg = engine.find(section)
+        if cfg is None:
             return []
         out: list[bytes] = []
-        for line in rc.find_all("LINE"):
+        for line in cfg.find_all("LINE"):
             parts = [c.data for c in line.children if hasattr(c, "data")]
             out.append(b"".join(parts))
         return out

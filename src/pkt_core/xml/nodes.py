@@ -142,6 +142,17 @@ class XmlElement:
                 return unescape_xml_text(v.decode("utf-8", "replace"))
         return None
 
+    def attr_dict(self) -> dict[str, str]:
+        """Return all attributes as a decoded, unquoted ``{name: value}`` dict."""
+        out: dict[str, str] = {}
+        for raw_name, raw_value, _src in self.attrs:
+            key = raw_name.decode("utf-8", "replace")
+            v = raw_value
+            if len(v) >= 2 and v[0:1] in (b'"', b"'") and v[-1:] == v[0:1]:
+                v = v[1:-1]
+            out[key] = unescape_xml_text(v.decode("utf-8", "replace"))
+        return out
+
     def set(self, name: str, value: str) -> None:
         """Set an attribute, marking this element dirty so it re-serialises."""
         want = name.encode("utf-8")
@@ -168,6 +179,12 @@ class XmlElement:
         """Every direct child element with this name."""
         want = name.encode("utf-8")
         return [c for c in self.children if isinstance(c, XmlElement) and c.name == want]
+
+    def child_elements(self) -> Iterator["XmlElement"]:
+        """Yield direct child elements in document order."""
+        for child in self.children:
+            if isinstance(child, XmlElement):
+                yield child
 
     def iter_elements(self) -> Iterator["XmlElement"]:
         """Depth-first walk over all descendant elements (excluding self)."""
