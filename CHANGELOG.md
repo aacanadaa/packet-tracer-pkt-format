@@ -11,6 +11,25 @@ container images are unified under standard `v*` tags (`v2.0.0`). Earlier
 `0.3.0`–`0.4.3` library releases were tagged `sdk-v0.*` because `v1.2.0` and
 `v1.3.0` had previously been used for revisions of `SKILL.md`.
 
+## [3.3.0] — 2026-12-12
+
+### Added
+
+- **`Device.startup_config` (`pkt_core.models.network`)**: Exposes IOS startup configuration lines (`<ENGINE><STARTUPCONFIG><LINE>`) alongside `Device.running_config`.
+- **Activity instructions helpers (`pkt_core.models.lab`)**: Added `Lab.instructions_html` and `Lab.instructions_text` to extract and render `.pka` activity instructions.
+- **XML ergonomics (`pkt_core.xml.nodes`)**: Added `XmlElement.attr_dict()` (decoded, unquoted attribute dictionary) and `XmlElement.child_elements()` (direct child element iterator).
+- **New CLI subcommands and flags (`pkt_core.cli.main`)**:
+  - `pkt instructions <file.pka> [--raw] [-o FILE]` to extract activity instructions as plain text or raw HTML.
+  - `pkt config <file> [--network working|initial|answer] [--startup] [--device NAME] [-o DIR]` to dump IOS running or startup configurations.
+  - `pkt diff <file.pka> --activity {initial:answer,working:answer,initial:working}` to diff embedded networks inside a single `.pka`.
+  - `pkt grade --rubric` to list all graded rubric items (text or `--json`) without failing.
+- **Prebuilt native Rust wheels in releases (`.github/workflows/publish.yml`)**: Added a `native-wheels` job building `abi3-py310` wheels for Linux, macOS, and Windows via `PyO3/maturin-action` and attaching them to GitHub Releases.
+
+### Fixed
+
+- **`IOS Configuration / Startup Configuration / LINES` and `Running Configuration / LINES` grading (`pkt_core.grade`)**: Added startup and running config line extraction and exact-line matching (including XML-unescaped multiline banners) in `_lookup_actual_value()`. Previously, activities grading startup-config lines reported 0% with empty actual values even on 100% solved submissions.
+- **Clean CLI feedback output (`pkt_core.grade`)**: Stripped HTML tags from activity feedback in `GradeReport.summary()` while preserving raw HTML in `GradeReport.as_dict()` JSON output.
+
 ## [3.2.0] — 2026-12-08
 
 ### Added
