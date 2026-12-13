@@ -44,10 +44,12 @@ import re
 import time
 from typing import Iterable, Mapping, Sequence
 
+from html import unescape as _html_unescape
 from pkt_core.codec.container import decode_bytes
 from pkt_core.models.lab import Lab, Network
 from pkt_core.models.network import Device
 from pkt_core.models.schema import ScoringNode
+from pkt_core.xml.nodes import unescape_xml_text
 
 __all__ = [
     "GradeItem",
@@ -297,7 +299,9 @@ class GradeReport:
                     line += f" -- {it.feedback}"
                 lines.append(line)
         if self.feedback:
-            lines.append(f"  feedback: {self.feedback}")
+            clean_fb = _strip_html_feedback(self.feedback)
+            if clean_fb:
+                lines.append(f"  feedback: {clean_fb}")
         return "\n".join(lines)
 
 
@@ -393,6 +397,19 @@ class _DeviceState:
     crypto_maps: dict[str, _CryptoMap] = field(default_factory=dict)
     server_dhcp_enabled: bool = False
     dhcp_enabled: bool = False
+    running_lines: tuple[str, ...] = ()
+    startup_lines: tuple[str, ...] = ()
+
+
+def _strip_html_feedback(raw: str) -> str:
+    """Strip HTML tags from activity feedback for readable CLI output."""
+    if "<" not in raw:
+        return raw.strip()
+    text = re.sub(r"<style\b[^>]*>.*?</style>", "", raw, flags=re.S | re.I)
+    text = re.sub(r"<script\b[^>]*>.*?</script>", "", text, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = _html_unescape(text)
+    return " ".join(text.split())
 
 
 def _canonical_port_name(raw: str) -> str:
@@ -1398,6 +1415,12 @@ def _extract_device_state(
         crypto_maps=crypto_maps,
         server_dhcp_enabled=server_dhcp_enabled,
         dhcp_enabled=dhcp_enabled,
+        running_lines=tuple(
+            unescape_xml_text(raw.decode("utf-8", "replace")) for raw in dev.running_config
+        ),
+        startup_lines=tuple(
+            unescape_xml_text(raw.decode("utf-8", "replace")) for raw in dev.startup_config
+        ),
     )
 
 
@@ -1728,6 +1751,14 @@ def _lookup_actual_value(
 ) -> str:
     if state is None:
         return "<missing device>"
+    if path_key.startswith("IOS Configuration/Startup Configuration/LINES/"):
+        if expected and expected in state.startup_lines:
+            return expected
+        return ""
+    if path_key.startswith("IOS Configuration/Running Configuration/LINES/"):
+        if expected and expected in state.running_lines:
+            return expected
+        return ""
     if path_key == "SysLog/Server Addresses/Address":
         if expected and expected in state.syslog_servers:
             return expected

@@ -36,7 +36,18 @@ from pkt_core.diff import diff_labs
 from pkt_core.export import EXPORTERS, export
 from pkt_core.models import Lab, RunningConfig
 
-__all__ = ["main", "cmd_info", "cmd_unpack", "cmd_pack", "cmd_diff", "cmd_export", "cmd_audit"]
+__all__ = [
+    "main",
+    "cmd_info",
+    "cmd_unpack",
+    "cmd_pack",
+    "cmd_diff",
+    "cmd_export",
+    "cmd_audit",
+    "cmd_grade",
+    "cmd_instructions",
+    "cmd_config",
+]
 
 _PROG = "pkt"
 
@@ -241,12 +252,44 @@ def _emit_unified(args: argparse.Namespace, xml_a: bytes, xml_b: bytes) -> None:
 
 
 def cmd_diff(args: argparse.Namespace) -> int:
-    """Compare two containers semantically.
+    """Compare two containers semantically, or two embedded networks in one ``.pka``.
 
     Devices and links are matched by name / endpoint identity, so reordering the
     document is not reported as a change. Exit status is 0 when the two are
     semantically identical, 1 when they differ — script-friendly.
     """
+    activity_pair: str | None = getattr(args, "activity", None)
+    if activity_pair is not None:
+        container = _load(args.file_a)
+        lab = Lab.from_bytes(container.xml)
+        if not lab.is_activity:
+            print("error: --activity requires a scored .pka activity file", file=sys.stderr)
+            return 2
+        left_name, _, right_name = activity_pair.partition(":")
+        slots = {
+            "working": lab.working_lab,
+            "initial": lab.initial_lab,
+            "answer": lab.answer_lab,
+        }
+        lab_a = slots.get(left_name)
+        lab_b = slots.get(right_name)
+        if lab_a is None or lab_b is None:
+            print(f"error: embedded network pair {activity_pair!r} not present in {args.file_a}", file=sys.stderr)
+            return 2
+        diff = diff_labs(lab_a, lab_b)
+        lines = diff.summary_lines()
+        if diff.identical:
+            print(f"No semantic differences between {left_name} and {right_name} networks.")
+            return 0
+        print(f"{len(lines)} semantic difference(s) ({left_name} -> {right_name}):")
+        for line in lines:
+            print(f"  {line}")
+        return 1
+
+    if args.file_b is None:
+        print("error: file_b is required unless --activity is specified", file=sys.stderr)
+        return 2
+
     a = _load(args.file_a)
     b = _load(args.file_b)
 
@@ -391,6 +434,40 @@ def cmd_grade(args: argparse.Namespace) -> int:
                     ]
                 )
 
+    if getattr(args, "rubric", False):
+        if args.json:
+            payload_list = [
+                {
+                    "target": r.target,
+                    "points_possible": r.points_possible,
+                    "items_total": len(r.items),
+                    "items": [
+                        {
+                            "device": it.device,
+                            "category": it.category,
+                            "item": it.item,
+                            "path": it.path,
+                            "expected": it.expected,
+                            "points_possible": it.points_possible,
+                        }
+                        for it in r.items
+                    ],
+                }
+                for r in reports
+            ]
+            print(json.dumps(payload_list[0] if len(payload_list) == 1 else payload_list, indent=2))
+            return 0
+        for i, r in enumerate(reports):
+            if i > 0:
+                print()
+            print(f"{r.target}: {r.points_possible} pts across {len(r.items)} graded item(s)")
+            for it in r.items:
+                print(
+                    f"  {it.device:<18s} {it.item:<36s} "
+                    f"expected={it.expected!r} ({it.points_possible} pt)"
+                )
+        return 0
+
     if args.json:
         if len(reports) == 1:
             print(json.dumps(reports[0].as_dict(), indent=2))
@@ -423,6 +500,82 @@ def cmd_grade(args: argparse.Namespace) -> int:
             )
 
     return 0 if all(r.passed for r in reports) else 1
+
+
+# --------------------------------------------------------------------------
+# pkt instructions
+# --------------------------------------------------------------------------
+def cmd_instructions(args: argparse.Namespace) -> int:
+    """Extract activity instructions from a ``.pka`` file."""
+    container = _load(args.file)
+    lab = Lab.from_bytes(container.xml)
+    if not lab.is_activity:
+        print(f"error: {args.file} is not a scored .pka activity", file=sys.stderr)
+        return 2
+    if args.raw:
+        rendered = "\n\n".join(lab.instructions_html)
+    else:
+        rendered = lab.instructions_text
+    if not rendered:
+        print(f"No instructions found in {args.file}", file=sys.stderr)
+        return 1
+    if args.output is not None:
+        args.output.write_text(rendered + "\n", encoding="utf-8")
+        print(f"wrote -> {args.output}  ({len(rendered):,} chars)")
+    else:
+        sys.stdout.write(rendered + "\n")
+    return 0
+
+
+# --------------------------------------------------------------------------
+# pkt config
+# --------------------------------------------------------------------------
+def cmd_config(args: argparse.Namespace) -> int:
+    """Dump IOS running or startup configurations from a ``.pkt`` or ``.pka``."""
+    container = _load(args.file)
+    lab = Lab.from_bytes(container.xml)
+    net_choice: str = args.network
+    if net_choice == "working":
+        net = lab.working_network
+    elif net_choice == "initial":
+        net = lab.initial_network
+    else:
+        net = lab.answer_network
+    if net is None:
+        print(f"error: network slot {net_choice!r} not present in {args.file}", file=sys.stderr)
+        return 2
+
+    devices = net.devices
+    if args.device is not None:
+        devices = [d for d in devices if d.name == args.device]
+        if not devices:
+            print(f"error: device {args.device!r} not found in {net_choice} network", file=sys.stderr)
+            return 2
+
+    written = 0
+    out_dir: Path | None = args.output
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    for dev in devices:
+        lines = dev.startup_config if args.startup else dev.running_config
+        if not lines:
+            continue
+        written += 1
+        if out_dir is not None:
+            suffix = "startup" if args.startup else "running"
+            fname = f"{_safe_name(dev.name)}.{suffix}.cfg"
+            (out_dir / fname).write_bytes(b"\n".join(lines) + b"\n")
+        else:
+            kind_lbl = "startup-config" if args.startup else "running-config"
+            print(f"! === {dev.name} ({dev.model}) [{net_choice} {kind_lbl}] ===")
+            sys.stdout.write(b"\n".join(lines).decode("utf-8", "replace") + "\n\n")
+
+    if out_dir is not None:
+        print(f"configs -> {out_dir}/  ({written} device configs)")
+    elif written == 0:
+        print(f"No {'startup' if args.startup else 'running'} configs found.", file=sys.stderr)
+        return 1
+    return 0
 
 
 # --------------------------------------------------------------------------
@@ -493,9 +646,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", type=Path, help="write to file instead of stdout")
     p.set_defaults(func=cmd_export)
 
-    p = sub.add_parser("diff", help="compare two containers")
+    p = sub.add_parser("diff", help="compare two containers or embedded .pka networks")
     p.add_argument("file_a", type=Path)
-    p.add_argument("file_b", type=Path)
+    p.add_argument("file_b", type=Path, nargs="?", default=None)
+    p.add_argument(
+        "--activity",
+        default=None,
+        choices=["initial:answer", "working:answer", "initial:working"],
+        help="compare two embedded networks inside a single .pka activity",
+    )
     p.add_argument("-u", "--unified", action="store_true", help="emit a unified XML diff")
     p.add_argument("-C", "--context", type=int, default=3)
     p.set_defaults(func=cmd_diff)
@@ -561,8 +720,28 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="thread-pool worker count for batch grading",
     )
+    p.add_argument("--rubric", action="store_true", help="list all graded rubric items without failing")
     p.add_argument("--json", action="store_true", help="emit grading report as JSON")
     p.set_defaults(func=cmd_grade)
+
+    p = sub.add_parser("instructions", help="extract activity instructions from a .pka")
+    p.add_argument("file", type=Path)
+    p.add_argument("--raw", action="store_true", help="emit raw HTML instead of plain text")
+    p.add_argument("-o", "--output", type=Path, default=None, help="write to file instead of stdout")
+    p.set_defaults(func=cmd_instructions)
+
+    p = sub.add_parser("config", help="dump device IOS running or startup configs")
+    p.add_argument("file", type=Path)
+    p.add_argument(
+        "--network",
+        default="working",
+        choices=["working", "initial", "answer"],
+        help="embedded network slot to read (default: working)",
+    )
+    p.add_argument("--startup", action="store_true", help="dump startup-config instead of running-config")
+    p.add_argument("--device", default=None, help="filter to a single device by name")
+    p.add_argument("-o", "--output", type=Path, default=None, help="write per-device .cfg files into DIR")
+    p.set_defaults(func=cmd_config)
 
     return ap
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from html import unescape as _html_unescape
+import re as _re
 from typing import ClassVar, Iterator
 
 from pydantic import PrivateAttr
@@ -409,6 +411,49 @@ class Lab(PktNode):
     def answer_lab(self) -> "Lab | None":
         """A :class:`Lab` view over the answer network (block 2 in ``.pka``), or ``None``."""
         return self._embedded_pkt_lab(2)
+
+    @property
+    def instructions_html(self) -> list[str]:
+        """Raw HTML pages from ``<ACTIVITY><INSTRUCTIONS>`` (empty for plain ``.pkt``)."""
+        act = self._el.find("ACTIVITY")
+        if act is None:
+            return []
+        instr = act.find("INSTRUCTIONS")
+        if instr is None:
+            return []
+
+        def _inner_html(el: XmlElement) -> str:
+            raw = b"".join(
+                c.to_bytes() if isinstance(c, XmlElement) else c.data for c in el.children
+            ).decode("utf-8", "replace")
+            s = raw.strip()
+            if s.startswith("<![CDATA[") and s.endswith("]]>"):
+                return s[9:-3]
+            return raw
+
+        pages = [h for p in instr.find_all("PAGE") if (h := _inner_html(p)).strip()]
+        if pages:
+            return pages
+        txt = _inner_html(instr)
+        return [txt] if txt.strip() else []
+
+    @property
+    def instructions_text(self) -> str:
+        """Plain-text rendering of the activity instructions HTML."""
+        rendered: list[str] = []
+        for html_block in self.instructions_html:
+            text = _re.sub(r"<style\b[^>]*>.*?</style>", "", html_block, flags=_re.S | _re.I)
+            text = _re.sub(r"<script\b[^>]*>.*?</script>", "", text, flags=_re.S | _re.I)
+            text = _re.sub(r"<br\s*/?>", "\n", text, flags=_re.I)
+            text = _re.sub(r"</(?:p|div|tr|h[1-6]|li)>", "\n", text, flags=_re.I)
+            text = _re.sub(r"<(?:td|th)\b[^>]*>", " | ", text, flags=_re.I)
+            text = _re.sub(r"<[^>]+>", "", text)
+            text = _html_unescape(text)
+            lines = [ln.strip() for ln in text.splitlines()]
+            cleaned = "\n".join(ln for ln in lines if ln)
+            if cleaned:
+                rendered.append(cleaned)
+        return "\n\n".join(rendered)
 
     @property
     def complete_feedback(self) -> str:
