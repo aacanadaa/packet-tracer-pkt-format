@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to build and publish (e.g. v3.3.1)"
+        description: "Tag to build and publish (e.g. v3.3.2)"
         required: true
-        default: "v3.3.1"
+        default: "v3.3.2"
 
 permissions:
   contents: read
