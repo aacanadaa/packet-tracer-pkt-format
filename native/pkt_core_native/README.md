@@ -1,54 +1,42 @@
-# pkt_core_native — optional Rust accelerator for pkt-core
+# pkt_core_native — optional Rust accelerator
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- SPDX-FileCopyrightText: 2026 pkt-core contributors -->
 
-Rust (PyO3) implementation of the three 128-bit block ciphers the Packet
-Tracer container formats use — **Twofish**, **Serpent** and **CAST-256** —
-in the exact `encrypt_block` seam that
-[`pkt_core.crypto.ciphers`](../../src/pkt_core/crypto/ciphers.py) plugs into.
+PyO3/Rust implementation of the three 128-bit block ciphers used by Packet Tracer containers (Twofish, Serpent, CAST-256), backing the `encrypt_block` interface in [`pkt_core.crypto.ciphers`](../../src/pkt_core/crypto/ciphers.py).
 
-It is a **pure accelerator**: `pkt-core` imports and works fully when this
-module is absent. The backend preference order is
+`pkt-core` does not require this module. Backend selection order is:
 
-1. **Rust** (`pkt_core_native`) — fastest, and the only accelerated source of
-   CAST-256 (libgcrypt does not implement it),
-2. **libgcrypt** — where it covers the algorithm,
-3. **pure Python** (`pkt_core.crypto.ciphers_pure`) — portable fallback and
-   source of truth for the known-answer tests.
+1. **Rust (`pkt_core_native`)** — fastest backend, and the only accelerated implementation of CAST-256 (`libgcrypt` omits it).
+2. **libgcrypt** — used for Twofish and Serpent when installed.
+3. **Pure Python (`pkt_core.crypto.ciphers_pure`)** — always available fallback and reference implementation.
 
-CMAC, the big-endian CTR mode and the Crypto++ EAX tag construction are *not*
-re-implemented here: they stay in Python and only ever call `encrypt_block`,
-which keeps the three backends interchangeable and the AEAD maths in one
-reviewable place.
+CMAC, big-endian CTR, and Crypto++ EAX tag computation stay in Python and call into `encrypt_block`, so all three backends share one AEAD implementation.
 
-## Algorithm references and test vectors
+## Ciphers and test vectors
 
-| Cipher | Specification | Known-answer source |
+| Cipher | Specification | Known-answer vectors |
 | --- | --- | --- |
-| Twofish | Schneier et al., "The Twofish Encryption Algorithm" (1998) | AES submission `ecb_tbl.txt` / `ecb_ival.txt` (as shipped in Crypto++ `TestData/twofishv.dat`, Botan `block/twofish.vec`) |
-| Serpent | Anderson, Biham, Knudsen, "Serpent" (AES submission, 1998) | AES-submission / NESSIE vectors (Crypto++ `TestData/serpentv.dat`) |
-| CAST-256 | Adams & Gilchrist, RFC 2612 (June 1999) | RFC 2612 appendix A, including the per-quad-round ROTK/MASK/OUT intermediates |
+| Twofish | Schneier et al., "The Twofish Encryption Algorithm" (1998) | AES `ecb_tbl.txt` / `ecb_ival.txt` (Crypto++ `TestData/twofishv.dat`, Botan `block/twofish.vec`) |
+| Serpent | Anderson, Biham, Knudsen, "Serpent" (1998) | AES-submission / NESSIE vectors (Crypto++ `TestData/serpentv.dat`) |
+| CAST-256 | Adams & Gilchrist, RFC 2612 (1999) | RFC 2612 Appendix A (including `Kr_(0)`, `Km_(0)`, and `Q_0` intermediates) |
 
-The Serpent implementation is the interoperable **bit-slice formulation
-without the optional IP/FP permutations** — the variant libgcrypt, Crypto++,
-Botan and the NESSIE vectors use.
+Serpent uses the standard bit-slice formulation without the optional IP/FP permutations, matching `libgcrypt`, Crypto++, Botan, and NESSIE.
 
-## Build
+## Building from source
 
-Requires a Rust toolchain (1.83+) and Python 3.10+. `maturin` drives the
-build; a Makefile wraps the common flows.
+Requires Rust 1.83+, Python 3.10+, and `maturin` (MSVC toolchain on Windows). `abi3-py310` produces one wheel compatible with CPython 3.10+.
 
 ```sh
-# from this directory
-make test        # cargo test: the published KATs, --no-default-features
-make wheel       # maturin build --release  -> dist/pkt_core_native-*.whl
-make install     # build + pip install into the active Python
-make bench       # run ../../tools/bench_crypto_backends.py
+# From native/pkt_core_native/
+make test      # cargo test --no-default-features
+make wheel     # maturin build --release -> dist/pkt_core_native-*.whl
+make install   # build and pip install into the active environment
+make bench     # run ../../tools/bench_crypto_backends.py
 make clean
 ```
 
-Or by hand:
+Or without `make`:
 
 ```sh
 python3 -m pip install maturin
@@ -56,13 +44,9 @@ python3 -m maturin build --release --out dist
 python3 -m pip install dist/pkt_core_native-*.whl
 ```
 
-`abi3-py310` means one wheel covers every CPython >= 3.10.
+`cargo test` requires `--no-default-features` because the default `extension-module` feature tells PyO3 not to link `libpython`, which standalone test binaries need.
 
-> `cargo test` must run with `--no-default-features`: the `extension-module`
-> feature (what maturin builds with) tells PyO3 not to link `libpython`, which
-> a standalone test binary cannot do without. The Makefile handles this.
-
-Verify the wiring after installing:
+Verify registration after installing:
 
 ```sh
 python3 - <<'PY'
@@ -74,66 +58,41 @@ PY
 
 ## Python API
 
-The module exposes one class and two helpers:
-
 ```python
 import pkt_core_native
 
-cipher = pkt_core_native.Cipher("twofish", key)   # 16/24/32-byte key
-cipher.block_size      # 16
-cipher.key_size        # len(key)
-cipher.encrypt_block(block)      # 16 bytes -> 16 bytes
-cipher.encrypt_blocks(data)      # bulk ECB over whole 16-byte blocks
+cipher = pkt_core_native.Cipher("twofish", key)  # 16/24/32-byte key
+cipher.block_size            # 16
+cipher.key_size              # len(key)
+cipher.encrypt_block(block)  # 16 bytes -> 16 bytes
+cipher.encrypt_blocks(data)  # bulk ECB over whole 16-byte blocks
 pkt_core_native.available_ciphers()
 pkt_core_native.version()
 ```
 
-`encrypt_block` is the seam the Python layer uses; `encrypt_blocks` is a bulk
-convenience that amortises the Python/Rust boundary for callers that have many
-blocks available (benchmarks, future CTR/CMAC fast paths).
+## Backend selection
 
-## Selection, fallback and the environment knob
-
-`pkt_core.crypto.ciphers.get_cipher(name, key)` probes for this module lazily
-and falls back cleanly. Tests and benchmarks can pin a backend explicitly:
+`pkt_core.crypto.ciphers.get_cipher(name, key)` detects `pkt_core_native` lazily. Override backend selection in tests or benchmarks with environment variables:
 
 ```sh
-PKT_CORE_BACKEND=rust   pytest tests/     # force the accelerator
-PKT_CORE_BACKEND=pure   pytest tests/     # force the pure-Python path
-PKT_CORE_BACKEND=gcrypt pytest tests/     # force libgcrypt where it applies
-PKT_CORE_DISABLE_RUST=1 pytest tests/     # pretend the module is not installed
+PKT_CORE_BACKEND=rust    pytest tests/
+PKT_CORE_BACKEND=pure    pytest tests/
+PKT_CORE_BACKEND=gcrypt  pytest tests/
+PKT_CORE_DISABLE_RUST=1  pytest tests/
 ```
 
-## Correctness
+## Testing
 
-* `cargo test` runs the published known-answer tests inside the crate,
-  including RFC 2612 appendix A's intermediate key-schedule values
-  (`Kr_(0)`, `Km_(0)`, the block after `Q_0`) which pin the CAST-256 key
-  ordering.
-* `tests/test_rust_backend.py` (repo root) mirrors every KAT of
-  `tests/test_ciphers.py` through the native module and cross-checks
-  `Rust == pure Python` on 200 random key/plaintext pairs per cipher and key
-  size, plus byte-identical container decoding of real corpus files.
-* `tests/test_ciphers.py` keeps proving `libgcrypt == published KATs` and
-  `pure Python == libgcrypt`, so the three-way equality closes transitively.
+- `cargo test --no-default-features` runs the crate's KATs (including RFC 2612 Appendix A intermediate values for CAST-256 key scheduling).
+- `tests/test_rust_backend.py` checks `pkt_core_native` against all KATs in `tests/test_ciphers.py`, 200 random key/plaintext pairs per cipher and key size against pure Python, and corpus container decoding.
+- `tests/test_ciphers.py` checks `libgcrypt` and pure Python against the same KATs.
 
 ## Platform support
 
-CI verifies this crate on **Linux only**, and that is a decision rather than an
-oversight: the accelerator is not published as a wheel (`publish = false`), so it
-is built from source by whoever wants it, and a per-platform matrix would test a
-build nobody consumes.
+Prebuilt `abi3-py310` wheels are attached to GitHub Releases and indexed on the GitHub Pages PEP 503 index for Linux (`x86_64`, `aarch64`), macOS (`arm64`), and Windows (`x64`). (`publish = false` in `Cargo.toml` only disables crates.io publishing.)
 
-The code is not platform-specific: it is integer arithmetic, `abi3-py310` makes
-one built wheel valid for every CPython 3.10+, and the known-answer tests run
-under `cargo test --no-default-features`, which links no Python at all and
-therefore runs anywhere a Rust toolchain does. On Windows, build it with an MSVC
-toolchain and the same `maturin` command shown above.
+CI tests the Rust crate on Linux (`ubuntu-latest`) and cross-checks the pure-Python `pkt_core` package across Linux, macOS, and Windows.
 
-The Python package itself is different: `pkt_core` is tested on Linux and Windows
-in CI, and the pure-Python ciphers are the path that guarantees it needs nothing
-but a Python interpreter.
+## License
 
-## Licence
-
-GPL-3.0-or-later, the same as the rest of pkt-core.
+GPL-3.0-or-later.
