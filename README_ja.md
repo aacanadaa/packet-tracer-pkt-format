@@ -8,7 +8,7 @@ Packet Tracer をインストールせずに、オフラインで Cisco Packet T
 
 *コードから生成し、Packet Tracer 9.0.1 で開いた画面（IRUMA-AB および Y-AMLT モデル：386 台および 392 台の機器、752 リンク、12 階層にわたる 29,073 行の設定）。*
 
-[![PyPI](https://img.shields.io/pypi/v/packet-tracer-pkt-format.svg)](https://pypi.org/project/packet-tracer-pkt-format/)
+[![GitHub Release](https://img.shields.io/github/v/release/aacanadaa/packet-tracer-pkt-format.svg)](https://github.com/aacanadaa/packet-tracer-pkt-format/releases/latest)
 [![Docs](https://img.shields.io/badge/docs-aacanadaa.github.io-4c1.svg)](https://aacanadaa.github.io/packet-tracer-pkt-format/)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/suoim)
@@ -25,8 +25,10 @@ Packet Tracer をインストールせずに、オフラインで Cisco Packet T
 ## インストール
 
 ```console
-$ pip install packet-tracer-pkt-format
+$ pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git
 ```
+
+リリースタグを指定する（例: `@v3.3.0`）、[GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) から `.whl` を直接インストールする、またはコンテナイメージ（`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`）を利用することもできます。*（PyPI に残っている旧版の `0.4.1` はメンテナンスされていません。）*
 
 Python 3.10 以上と `pydantic` が必要です。Packet Tracer 本体、コンパイラ、システムの暗号ライブラリは不要です。ピュア Python による Twofish、Serpent、CAST-256 実装を内蔵しており、`libgcrypt` または任意の Rust 拡張（`pkt_core_native`：[GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) のビルド済みホイール、または `native/pkt_core_native/` からビルド）がインストールされている環境では、高速化のため自動的にそれらが使用されます。
 
@@ -148,7 +150,7 @@ $ pkt grade        student.pka --against master.pka --csv grades.csv   # ヘッ�
 $ pkt grade        master.pka --rubric                           # 採点ルーブリック項目を一覧表示
 ```
 
-リポジトリのチェックアウトからは、`libgcrypt` を直接バインドする単体スクリプト `pt9.py`（PyPI パッケージには含まれません）も利用できます：
+リポジトリのチェックアウトからは、`libgcrypt` を直接バインドする単体スクリプト `pt9.py`（インストールパッケージには含まれません）も利用できます：
 
 ```console
 $ python3 pt9.py info   my_lab.pkt

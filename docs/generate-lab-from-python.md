@@ -9,7 +9,7 @@ You do not need Packet Tracer to build the file; you need it only to open the
 result.
 
 ```console
-pip install packet-tracer-pkt-format
+pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git
 ```
 
 The template library (137 device models, 78 modules) and a seed document ship
