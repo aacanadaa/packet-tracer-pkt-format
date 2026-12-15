@@ -56,13 +56,15 @@ def _serialise(lab) -> str:
 
 @pytest.fixture(scope="module")
 def templates():
-    return lab_api.load_templates(TOOLS / "device_templates.json")
+    data_dir = TOOLS.parent / "src" / "pkt_core" / "data"
+    return lab_api.load_templates(data_dir / "device_templates.json")
 
 
 def _build(templates, names=("R1", "R2", "SW1", "PC1")):
     """Build the same small lab twice with the seed pruned."""
     models, modules = templates
-    lab = lab_api.Lab(str(TOOLS / "network_seed.xml"), models, modules)
+    data_dir = TOOLS.parent / "src" / "pkt_core" / "data"
+    lab = lab_api.Lab(str(data_dir / "network_seed.xml"), models, modules)
     lab.prune_seed_devices()
     for i, name in enumerate(names):
         lab.add_device("2911", name, 100 + i * 200, 100)
@@ -135,7 +137,7 @@ def test_uuid_reference_structure_is_stable(templates):
 
 def test_leaf_uuids_are_unique_per_device(templates):
     models, modules = templates
-    lab = lab_api.Lab(str(TOOLS / "network_seed.xml"), models, modules)
+    lab = lab_api.Lab(str(TOOLS.parent / "src" / "pkt_core" / "data" / "network_seed.xml"), models, modules)
     lab.prune_seed_devices()
     for i in range(12):
         lab.add_device("2960-24TT", f"SW{i}", 100 + i * 150, 100)

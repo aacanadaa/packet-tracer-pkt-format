@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a bug in pkt_core, the pkt CLI, or lab/activity generation
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill in the details below so we can reproduce it.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps / code to reproduce
+      description: Minimal Python snippet, `pkt` CLI command, or traceback.
+      render: console
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `pkt --version` or `python -c "import pkt_core; print(pkt_core.__version__)"`
+      placeholder: "3.3.0"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS & Python version
+      placeholder: "Windows 11 / Python 3.12, or Ubuntu 24.04 / Python 3.14"
+    validations:
+      required: true
+  - type: input
+    id: pt_version
+    attributes:
+      label: Packet Tracer version (if applicable)
+      placeholder: "9.0.1"

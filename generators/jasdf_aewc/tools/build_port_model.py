@@ -73,7 +73,7 @@ for f, tier in ((ROOT / 'build' / 'pt_saves_ios.json', 'sample-ios'),
                         add(m, mm.group(1), tier)
 
 # ---- tier 5/6: template inventory + module bays ---------------------- #
-models, modules = lab_api.load_templates(str(TK / 'tools' / 'device_templates.json'))
+models, modules = lab_api.load_templates(str(TK / 'src' / 'pkt_core' / 'data' / 'device_templates.json'))
 counts = {}
 for m, blob in models.items():
     el = ET.fromstring(blob.decode('utf-8', 'replace'))

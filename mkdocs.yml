@@ -100,6 +100,7 @@ nav:
       - Corpus verification: CORPUS_VERIFICATION.md
       - Corpus report: CORPUS_REPORT.md
       - Packet Tracer validation: PACKET_TRACER_VALIDATION.md
+      - PT 9.0.1 compatibility: PT901_COMPATIBILITY.md
       - Large topology test: LARGE_TOPOLOGY_TEST.md
   - Investigation notes:
       - Layout and placement: LAYOUT_INVESTIGATION.md

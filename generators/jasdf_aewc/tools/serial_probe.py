@@ -26,8 +26,8 @@ sys.path.insert(0, str(TK)); sys.path.insert(0, str(TK / 'tools'))
 import lab_api
 
 def build(out, dte_flag_true):
-    models, modules = lab_api.load_templates(str(TK / 'tools' / 'device_templates.json'))
-    lab = lab_api.Lab(str(TK / 'tools' / 'network_seed.xml'), models, modules)
+    models, modules = lab_api.load_templates(str(TK / 'src' / 'pkt_core' / 'data' / 'device_templates.json'))
+    lab = lab_api.Lab(str(TK / 'src' / 'pkt_core' / 'data' / 'network_seed.xml'), models, modules)
     lab.prune_seed_devices()
     cfg = lambda n, ip: ["hostname " + n, "interface Serial0/0/0",
                          f" ip address {ip} 255.255.255.252", " no shutdown",

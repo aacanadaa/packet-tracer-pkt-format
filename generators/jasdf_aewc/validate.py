@@ -274,7 +274,7 @@ def main(path):
 
     lab_model = _Lab.from_bytes(xml)
     leftovers = TemplateLeftovers.from_device_templates_json(
-        TOOLKIT / "tools" / "device_templates.json")
+        TOOLKIT / "src" / "pkt_core" / "data" / "device_templates.json")
     inv = inventory(lab_model, leftovers=leftovers)
     for _fam, _dc in sorted(inv.families.items()):
         if not _dc.raw:

@@ -151,8 +151,8 @@ class JASDF:
         self.p = PROFILES[profile]
         self.profile = profile
         self.models, self.modules = lab_api.load_templates(
-            str(TOOLKIT / "tools" / "device_templates.json"))
-        self.lab = lab_api.Lab(str(TOOLKIT / "tools" / "network_seed.xml"),
+            str(TOOLKIT / "src" / "pkt_core" / "data" / "device_templates.json"))
+        self.lab = lab_api.Lab(str(TOOLKIT / "src" / "pkt_core" / "data" / "network_seed.xml"),
                                self.models, self.modules)
         self.seed_removed = self.lab.prune_seed_devices()
         # Placement is owned by lab_api.Layout (label-inclusive boxes, greedy
@@ -1201,7 +1201,7 @@ class JASDF:
         )
 
         leftovers = TemplateLeftovers.from_device_templates_json(
-            TOOLKIT / "tools" / "device_templates.json")
+            TOOLKIT / "src" / "pkt_core" / "data" / "device_templates.json")
         # Per DEVICE, not on the document: the helper resolves DEVICE/ENGINE and
         # returns an empty report for anything else, so handing it the root
         # would look like a clean sweep while removing nothing.

@@ -8,7 +8,6 @@ import struct
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -42,8 +41,8 @@ from pkt_core.crypto.ciphers import CIPHER_KEY_SIZES, LibgcryptCipher, get_ciphe
 from pkt_core.crypto.primitives import EaxResult, ctr_crypt, eax_seal, eax_verify
 from pkt_core.diff import diff_labs
 from pkt_core.export import ExportError, to_containerlab, to_graphviz, to_netbox
-from pkt_core.models import Lab, Port
-from pkt_core.models.schema import CanvasShape, PortConfig, ScoringNode
+from pkt_core.models import Lab
+from pkt_core.models.schema import PortConfig, ScoringNode
 from pkt_core.resources import load_device_templates
 from pkt_core.xml import element, escape_xml_text, parse_xml_bytes
 

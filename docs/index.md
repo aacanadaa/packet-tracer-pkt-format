@@ -31,13 +31,17 @@ xml = container.xml                # the inner XML document
 ```
 
 ```console
-pkt info   my_lab.pkt                  # container metadata, size, root tag
-pkt unpack my_lab.pkt -o out/          # XML + per-device IOS configs + topology
-pkt pack   out/my_lab.xml -o rebuilt.pkt
-pkt diff   before.pkt after.pkt
-pkt export my_lab.pkt --format graphviz
-pkt audit  my_lab.pkt --bundled-templates
-pkt grade  student.pka --against master.pka --csv grades.csv
+pkt info         my_lab.pkt                  # container metadata, size, root tag
+pkt unpack       my_lab.pkt -o out/          # XML + per-device IOS configs + topology
+pkt pack         out/my_lab.xml -o rebuilt.pkt
+pkt diff         before.pkt after.pkt
+pkt diff         lab.pka --activity initial:answer
+pkt instructions lab.pka                     # extract activity instructions
+pkt config       my_lab.pkt --startup        # dump IOS running/startup configs
+pkt export       my_lab.pkt --format graphviz
+pkt audit        my_lab.pkt --bundled-templates
+pkt grade        student.pka --against master.pka --csv grades.csv
+pkt grade        master.pka --rubric
 ```
 
 ## The container in one paragraph

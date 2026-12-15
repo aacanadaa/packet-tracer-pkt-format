@@ -1,0 +1,38 @@
+name: Grading Parity / .pka Discrepancy
+description: Report a difference between `pkt grade` and Packet Tracer's own Activity Wizard score
+title: "[Grading]: "
+labels: ["grading"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please describe the discrepancy between `pkt grade` and Packet Tracer's Activity Results.
+        **Note:** Do not attach copyrighted NetAcad exam or assessment files.
+  - type: input
+    id: pt_version
+    attributes:
+      label: Packet Tracer version
+      placeholder: "9.0.1"
+    validations:
+      required: true
+  - type: input
+    id: pkt_score
+    attributes:
+      label: Score reported by `pkt grade` vs Packet Tracer
+      placeholder: "pkt grade: 85% (17/20) vs PT: 100% (20/20)"
+    validations:
+      required: true
+  - type: textarea
+    id: failing_items
+    attributes:
+      label: Failing rubric items / `pkt grade --json` output
+      description: Paste the relevant `failed_items` or `pkt grade --rubric` entries.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: ios_snippet
+    attributes:
+      label: Relevant `<RUNNINGCONFIG>` / `<STARTUPCONFIG>` / `<COMPARISONS>` snippet
+      description: Sanitized XML or IOS config lines for the affected item.
+      render: xml

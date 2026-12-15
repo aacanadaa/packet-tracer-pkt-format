@@ -84,7 +84,7 @@ echo "== build ($PROFILE) =="
 echo
 echo "== gate: layout, leftovers, distinct counts, round-trip =="
 "$PY" "$PKT_TOOLKIT/tools/finalise_lab.py" \
-      --templates "$PKT_TOOLKIT/tools/device_templates.json" \
+      --templates "$PKT_TOOLKIT/src/pkt_core/data/device_templates.json" \
       --update-report "build/report_${PROFILE}.json" \
       "$OUT"
 
@@ -99,7 +99,7 @@ echo "== gate: layout =="
 echo
 echo "== gate: service counts are distinct =="
 "$PY" -m pkt_core.cli.main audit "$OUT" \
-      --templates "$PKT_TOOLKIT/tools/device_templates.json"
+      --templates "$PKT_TOOLKIT/src/pkt_core/data/device_templates.json"
 
 echo
 echo "== diagram =="

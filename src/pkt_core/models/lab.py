@@ -129,7 +129,7 @@ class Network(PktNode):
     @property
     def links(self) -> list[Link]:
         node = self._el.find("LINKS")
-        return [Link.from_element(l) for l in node.find_all("LINK")] if node is not None else []
+        return [Link.from_element(link) for link in node.find_all("LINK")] if node is not None else []
 
     @property
     def device_count(self) -> int:
