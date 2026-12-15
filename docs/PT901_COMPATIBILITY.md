@@ -33,7 +33,7 @@ Empirical findings, root causes, and preventive checks established against **Cis
 * **Symptom:** Opening labs containing certain IoT devices exported from older Packet Tracer releases prompts *"Update Devices?"* dialogs on load in PT 9.0.1.
 * **Root cause:** PT 9.0.1 checks embedded IoT `<TEMPLATE_CREATION_TIME>` timestamps and `<FILE_MANAGER>` script payloads against its built-in `.ptd` templates. Note that raw `.ptd` `<FILE_MANAGER>/<FILE>/<FILE_CONTENT>/<TEXT>` entries encode CRLF newlines using literal `&#xd;` XML character references; naive ElementTree re-serialization normalizes numeric character references.
 * **Fix & Verification:**
-  * Refreshed 11 IoT models (`Battery`, `CO Detector`, `Metal Sensor`, `Servo`, `Solar Panel`, `Sound Sensor`, `Street Lamp`, `Trip Wire`, `Water Level Monitor`, `Webcam`, `Wind Turbine`) in both [`tools/device_templates.json`](../tools/device_templates.json) and `src/pkt_core/data/device_templates.json` using `<FILE_MANAGER>` (preserving raw `&#xd;` entities) and `<TEMPLATE_CREATION_TIME>` from PT 9.0.1 `.ptd` templates.
+  * Refreshed 11 IoT models (`Battery`, `CO Detector`, `Metal Sensor`, `Servo`, `Solar Panel`, `Sound Sensor`, `Street Lamp`, `Trip Wire`, `Water Level Monitor`, `Webcam`, `Wind Turbine`) in [`src/pkt_core/data/device_templates.json`](../src/pkt_core/data/device_templates.json) using `<FILE_MANAGER>` (preserving raw `&#xd;` entities) and `<TEMPLATE_CREATION_TIME>` from PT 9.0.1 `.ptd` templates.
   * Verified in live PT 9.0.1 with generated IoT topologies opening cleanly with zero `"Update Devices?"` prompts (`update_prompts=0`).
 
 ---

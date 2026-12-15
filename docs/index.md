@@ -15,6 +15,9 @@ and grades it.
 
 ```console
 pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git
+
+# Or via the GitHub Pages PEP 503 index (includes prebuilt pkt-core-native wheels):
+pip install --extra-index-url https://aacanadaa.github.io/packet-tracer-pkt-format/simple/ packet-tracer-pkt-format pkt-core-native
 ```
 
 Python 3.10+. The only runtime dependency is `pydantic`.
