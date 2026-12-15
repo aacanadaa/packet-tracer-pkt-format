@@ -51,7 +51,17 @@ The 1,026 third-party `.pkt`/`.pka` files used for verification are not committe
 $ python -m pytest tests/ -m corpus
 ```
 
+A few tests check the large generated JASDF enterprise labs (`JASDF_AEWC_JADGE.pkt` and `JASDF_AEWC_JADGE_standard.pkt`), which are too big to commit. They carry the `artefact` marker and are deselected by default, so CI reports them as deselected rather than run. To run them, point `ARTEFACT_DIR` at a folder that holds those files (build them with [`generators/jasdf_aewc/`](generators/jasdf_aewc/)):
+
+```console
+$ ARTEFACT_DIR=/path/to/artefacts python -m pytest tests/ -m artefact
+```
+
+If `ARTEFACT_DIR` is unset, or a file is missing from it, each test is skipped and says why. There is deliberately no default path.
+
 `*.pkt`, `*.pka`, and `*.xml` are gitignored. If a test needs a fixture file, generate it with this project's tools and place it in [`corpus/samples/`](corpus/samples/). Do not commit third-party Packet Tracer files.
+
+Do not commit absolute paths from your own machine (`/home/<you>/…`, `/Users/<you>/…`) or names of competition files. [`tests/test_no_private_paths.py`](tests/test_no_private_paths.py) fails on them. Use placeholders such as `<corpus>/…` or `<local-dir>/…`, and if a hit really is legitimate, add it to that file's allowlist with a comment saying why.
 
 ## Coding guidelines
 
