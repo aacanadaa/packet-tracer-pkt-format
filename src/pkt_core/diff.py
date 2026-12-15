@@ -80,15 +80,15 @@ class LabDiff:
                 out.append(f"~ device {d.name}.{k}: {a!r} -> {b!r}")
             for k, (a, b) in sorted(d.port_changes.items()):
                 out.append(f"~ device {d.name}.port[{k}]: {a!r} -> {b!r}")
-        for l in self.links:
-            if l.added:
-                out.append(f"+ link {l.identity}")
+        for link in self.links:
+            if link.added:
+                out.append(f"+ link {link.identity}")
                 continue
-            if l.removed:
-                out.append(f"- link {l.identity}")
+            if link.removed:
+                out.append(f"- link {link.identity}")
                 continue
-            for k, (a, b) in sorted(l.changes.items()):
-                out.append(f"~ link {l.identity}.{k}: {a!r} -> {b!r}")
+            for k, (a, b) in sorted(link.changes.items()):
+                out.append(f"~ link {link.identity}.{k}: {a!r} -> {b!r}")
         for c in self.configs:
             for line in c.added:
                 out.append(f"+ config {c.device}: {line!r}")

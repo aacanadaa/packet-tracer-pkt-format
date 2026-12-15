@@ -34,8 +34,8 @@ VARIANTS = {
 }
 
 def build(out, variant, portfast_iface):
-    models, modules = lab_api.load_templates(str(TK / 'tools' / 'device_templates.json'))
-    lab = lab_api.Lab(str(TK / 'tools' / 'network_seed.xml'), models, modules)
+    models, modules = lab_api.load_templates(str(TK / 'src' / 'pkt_core' / 'data' / 'device_templates.json'))
+    lab = lab_api.Lab(str(TK / 'src' / 'pkt_core' / 'data' / 'network_seed.xml'), models, modules)
     lab.prune_seed_devices()
     stp = VARIANTS[variant]
     if portfast_iface:

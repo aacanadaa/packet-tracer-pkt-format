@@ -6,7 +6,7 @@ This repo documents the Packet Tracer file format (both legacy PT 4.1–5.3.2 an
 
 <img src="https://raw.githubusercontent.com/aacanadaa/packet-tracer-pkt-format/main/docs/img/pt_full_topology.png" alt="392-device Packet Tracer enterprise topology generated from code and opened in Packet Tracer 9.0.1" width="100%">
 
-*Generated from code and opened in Packet Tracer 9.0.1 ([IRUMA-AB and Y-AMLT models](https://github.com/aacanadaa/large-scale-packet-tracer): 386 and 392 devices, 752 links, 29,073 config lines across 12 tiers).*
+*Generated from code and opened in Packet Tracer 9.0.1 (IRUMA-AB and Y-AMLT models: 386 and 392 devices, 752 links, 29,073 config lines across 12 tiers).*
 
 [![PyPI](https://img.shields.io/pypi/v/packet-tracer-pkt-format.svg)](https://pypi.org/project/packet-tracer-pkt-format/)
 [![Docs](https://img.shields.io/badge/docs-aacanadaa.github.io-4c1.svg)](https://aacanadaa.github.io/packet-tracer-pkt-format/)
@@ -28,7 +28,7 @@ This repo documents the Packet Tracer file format (both legacy PT 4.1–5.3.2 an
 $ pip install packet-tracer-pkt-format
 ```
 
-Requires Python 3.10+ and `pydantic`. No Packet Tracer installation, compiler, or system crypto library is required. Pure-Python Twofish, Serpent, and CAST-256 implementations are built in; if `libgcrypt` or the optional Rust extension (`native/pkt_core_native/`) is installed, they are used automatically for speed.
+Requires Python 3.10+ and `pydantic`. No Packet Tracer installation, compiler, or system crypto library is required. Pure-Python Twofish, Serpent, and CAST-256 implementations are built in; if `libgcrypt` or the optional Rust extension (`pkt_core_native`, with prebuilt wheels attached to [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) or buildable from `native/pkt_core_native/`) is installed, they are used automatically for speed.
 
 ## Quickstart
 
@@ -117,8 +117,8 @@ rebuilt = encode_bytes(container.xml, container.format_name, original=container)
 | `pkt_core.crypto.ciphers_pure` | Pure-Python Twofish, Serpent, and CAST-256 |
 | `pkt_core.codec.qcompress` | Qt `qCompress` / `qUncompress` framing |
 | `pkt_core.codec.container` | Format detection, decode, and encode |
-| `pkt_core.xml` | Lazy, byte-preserving XML parser (tolerates PT quirks and embedded HTML) |
-| `pkt_core.models` | Typed views (`Lab`, `Device`, `Port`, `Link`, `Cluster`, `RunningConfig`, services) |
+| `pkt_core.xml` | Lazy, byte-preserving XML parser (`XmlElement.attr_dict()`, `child_elements()`, tolerates PT quirks & embedded HTML) |
+| `pkt_core.models` | Typed views (`Lab`, `Device`, `Port`, `Link`, `Cluster`, `RunningConfig`, `startup_config`, `instructions_html`/`instructions_text`, services) |
 | `pkt_core.builder` | Offline lab builder (`Lab`, `Layout`) |
 | `pkt_core.resources` | Bundled device/module template library and seed XML |
 | `pkt_core.audit` | Service inventory, duplicate detection, and template-leftover sanitizer |
@@ -138,10 +138,14 @@ $ pkt info    my_lab.pkt                      # container metadata, size, root t
 $ pkt unpack  my_lab.pkt -o out/              # XML, per-device IOS configs, topology
 $ pkt pack    out/my_lab.xml -o rebuilt.pkt   # repack XML into a container
 $ pkt pack    out/my_lab.xml -o rebuilt.pkt --original my_lab.pkt   # exact copy if XML unchanged
-$ pkt diff    before.pkt after.pkt            # semantic diff
-$ pkt export  my_lab.pkt --format graphviz    # graphviz / netbox / containerlab
-$ pkt audit   my_lab.pkt --bundled-templates  # audit service records & template leftovers
-$ pkt grade   student.pka --against master.pka --csv grades.csv     # headless auto-grader
+$ pkt diff         before.pkt after.pkt                         # semantic diff
+$ pkt diff         lab.pka --activity initial:answer             # diff embedded .pka networks
+$ pkt instructions lab.pka                                       # extract activity instructions
+$ pkt config       my_lab.pkt --startup                          # dump IOS running/startup configs
+$ pkt export       my_lab.pkt --format graphviz                  # graphviz / netbox / containerlab
+$ pkt audit        my_lab.pkt --bundled-templates                # audit service records & template leftovers
+$ pkt grade        student.pka --against master.pka --csv grades.csv   # headless auto-grader
+$ pkt grade        master.pka --rubric                           # list graded rubric items
 ```
 
 From a repo checkout, the standalone `pt9.py` script (which binds `libgcrypt` directly and is not part of the PyPI package) is also available:
@@ -185,7 +189,7 @@ for item in report.failed_items:
 Harvested device templates carry leftover service records (such as default AAA clients, `serverPool` DHCP pools, or default FTP accounts). `pkt audit` reports raw vs. distinct counts for devices, IPs, config lines, and services, flags template leftovers when `--templates` is provided, and exits non-zero on duplicates:
 
 ```console
-$ pkt audit JASDF_AEWC_JADGE.pkt --templates tools/device_templates.json
+$ pkt audit JASDF_AEWC_JADGE.pkt --bundled-templates
 device_names: 290 raw, 290 distinct
 config lines  : min=78 median=143 max=250 total=22,648 (143 IOS/ASA devices,
                 by model); 22,896 <LINE> elements in 205 RUNNINGCONFIG blocks
@@ -231,7 +235,7 @@ Additional authoring scripts live in [`tools/`](tools) (see [`docs/SCENE_GRAPH.m
 - `tools/harvest_library.py` — extend the template library from your own `.pkt`/`.pka` files.
 - `demo/build_demo.py` — small 6-device OSPF walkthrough that runs from a plain `pip install`.
 
-Two larger networks built with this toolchain and opened in PT 9.0.1 live in [`large-scale-packet-tracer`](https://github.com/aacanadaa/large-scale-packet-tracer):
+Two larger enterprise networks built with this toolchain and verified in PT 9.0.1 (from an internal `large-scale-packet-tracer` benchmark suite):
 
 | Network | Devices | Links | Config lines | Size |
 | --- | ---: | ---: | ---: | ---: |

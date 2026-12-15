@@ -1031,17 +1031,17 @@ class Lab:
                             kids[insert_at].text = cmd_line
                             return
                         insert_at += 1
-                    for off, l in enumerate(lines[1:]):
+                    for off, line in enumerate(lines[1:]):
                         e = ET.Element("LINE")
-                        e.text = l
+                        e.text = line
                         rc.insert(insert_at + off, e)
                     return
         idx = len(kids)
         if kids and (kids[-1].text or "").strip().lower() == "end":
             idx = len(kids) - 1
-        for off, l in enumerate(lines):
+        for off, line in enumerate(lines):
             e = ET.Element("LINE")
-            e.text = l
+            e.text = line
             rc.insert(idx + off, e)
 
     def _set_serial_port(self, dev_id: str, port_name: str, rate: int) -> None:

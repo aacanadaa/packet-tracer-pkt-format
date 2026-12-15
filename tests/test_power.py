@@ -70,13 +70,15 @@ KINDS = [
 
 @pytest.fixture(scope="module")
 def templates():
-    return lab_api.load_templates(str(TOOLS / "device_templates.json"))
+    data_dir = TOOLS.parent / "src" / "pkt_core" / "data"
+    return lab_api.load_templates(str(data_dir / "device_templates.json"))
 
 
 @pytest.fixture()
 def lab(templates):
     models, modules = templates
-    return lab_api.Lab(str(TOOLS / "network_seed.xml"), models, modules)
+    data_dir = TOOLS.parent / "src" / "pkt_core" / "data"
+    return lab_api.Lab(str(data_dir / "network_seed.xml"), models, modules)
 
 
 def _engine_power(lab, sid: str) -> tuple[ET.Element | None, ET.Element]:
@@ -124,7 +126,7 @@ def test_add_device_overrides_template_that_ships_false(templates):
     assert b"<NAME translate=\"true\">Multilayer Switch0</NAME>\n     <POWER>true</POWER>" in blk
     poisoned["3650-24PS"] = blk.replace(
         b"<POWER>true</POWER>", b"<POWER>false</POWER>", 1)
-    lab = lab_api.Lab(str(TOOLS / "network_seed.xml"), poisoned, modules)
+    lab = lab_api.Lab(str(TOOLS.parent / "src" / "pkt_core" / "data" / "network_seed.xml"), poisoned, modules)
 
     sid = lab.add_device("3650-24PS", "BB-SW-01")           # default power=True
     p, _eng = _engine_power(lab, sid)
@@ -146,7 +148,7 @@ def test_add_device_creates_power_at_canonical_slot(templates):
     assert n == 1 and smaller != blk
     assert b"<POWER>" not in smaller[:200]  # engine block starts without it
     stripped["2911"] = smaller
-    lab = lab_api.Lab(str(TOOLS / "network_seed.xml"), stripped, modules)
+    lab = lab_api.Lab(str(TOOLS.parent / "src" / "pkt_core" / "data" / "network_seed.xml"), stripped, modules)
 
     sid = lab.add_device("2911", "R9")
     p, eng = _engine_power(lab, sid)
@@ -183,7 +185,7 @@ def test_port_power_is_not_touched_by_the_device_level_fix(templates):
     assert any(v != "true" for v in before), \
         f"{model} template is all-true; this regression needs a false/absent port"
 
-    lab = lab_api.Lab(str(TOOLS / "network_seed.xml"), models, modules)
+    lab = lab_api.Lab(str(TOOLS.parent / "src" / "pkt_core" / "data" / "network_seed.xml"), models, modules)
     sid = lab.add_device(model, "AP1")
     after = _port_powers(lab._els[sid])
     assert after == before, "add_device rewrote <PORT><POWER>"

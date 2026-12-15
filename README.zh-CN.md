@@ -6,7 +6,7 @@
 
 <img src="https://raw.githubusercontent.com/aacanadaa/packet-tracer-pkt-format/main/docs/img/pt_full_topology.png" alt="由代码生成并在 Packet Tracer 9.0.1 中打开的 392 台设备企业级拓扑" width="100%">
 
-*由代码生成并在 Packet Tracer 9.0.1 中打开（[IRUMA-AB 与 Y-AMLT 模型](https://github.com/aacanadaa/large-scale-packet-tracer)：386 / 392 台设备，752 条链路，29,073 行配置，共 12 层）。*
+*由代码生成并在 Packet Tracer 9.0.1 中打开（IRUMA-AB 与 Y-AMLT 模型：386 / 392 台设备，752 条链路，29,073 行配置，共 12 层）。*
 
 [![PyPI](https://img.shields.io/pypi/v/packet-tracer-pkt-format.svg)](https://pypi.org/project/packet-tracer-pkt-format/)
 [![Docs](https://img.shields.io/badge/docs-aacanadaa.github.io-4c1.svg)](https://aacanadaa.github.io/packet-tracer-pkt-format/)
@@ -28,7 +28,7 @@
 $ pip install packet-tracer-pkt-format
 ```
 
-需要 Python 3.10+，运行时仅依赖 `pydantic`，不需要安装 Packet Tracer、编译器或系统加密库。库内自带纯 Python 实现的 Twofish、Serpent 和 CAST-256；如果环境中有 `libgcrypt` 或安装了可选的 Rust 扩展（`native/pkt_core_native/`），会自动优先使用加速后端。
+需要 Python 3.10+，运行时仅依赖 `pydantic`，不需要安装 Packet Tracer、编译器或系统加密库。库内自带纯 Python 实现的 Twofish、Serpent 和 CAST-256；如果环境中有 `libgcrypt` 或安装了可选的 Rust 扩展（`pkt_core_native`，可在 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 下载预编译 wheel 或从 `native/pkt_core_native/` 构建），会自动优先使用加速后端。
 
 ## 快速上手
 
@@ -117,8 +117,8 @@ rebuilt = encode_bytes(container.xml, container.format_name, original=container)
 | `pkt_core.crypto.ciphers_pure` | 纯 Python 的 Twofish、Serpent、CAST-256 |
 | `pkt_core.codec.qcompress` | Qt `qCompress` / `qUncompress` 封包 |
 | `pkt_core.codec.container` | 容器格式检测、解码和编码 |
-| `pkt_core.xml` | 惰性、保留原始字节的 XML 解析器（兼容 PT 特殊字符和内嵌 HTML） |
-| `pkt_core.models` | 类型化视图（`Lab`、`Device`、`Port`、`Link`、`Cluster`、`RunningConfig`、服务记录） |
+| `pkt_core.xml` | 惰性、保留原始字节的 XML 解析器（`XmlElement.attr_dict()`、`child_elements()`，兼容 PT 特殊字符和内嵌 HTML） |
+| `pkt_core.models` | 类型化视图（`Lab`、`Device`、`Port`、`Link`、`Cluster`、`RunningConfig`、`startup_config`、`instructions_html`/`instructions_text`、服务记录） |
 | `pkt_core.builder` | 离线实验构建器（`Lab`、`Layout`） |
 | `pkt_core.resources` | 内置设备/模块模板库和种子 XML |
 | `pkt_core.audit` | 服务记录统计、重复项检查与模板残留清理 |
@@ -138,10 +138,14 @@ $ pkt info    my_lab.pkt                      # 容器元数据、大小、根�
 $ pkt unpack  my_lab.pkt -o out/              # 导出 XML、各设备 IOS 配置和拓扑图
 $ pkt pack    out/my_lab.xml -o rebuilt.pkt   # 将 XML 重新打包为容器
 $ pkt pack    out/my_lab.xml -o rebuilt.pkt --original my_lab.pkt   # XML 未修改时逐字节完全还原
-$ pkt diff    before.pkt after.pkt            # 语义差异对比
-$ pkt export  my_lab.pkt --format graphviz    # 导出 graphviz / netbox / containerlab
-$ pkt audit   my_lab.pkt --bundled-templates  # 审计服务记录与模板残留项
-$ pkt grade   student.pka --against master.pka --csv grades.csv     # 无头自动评分
+$ pkt diff         before.pkt after.pkt                         # 语义差异对比
+$ pkt diff         lab.pka --activity initial:answer             # 对比 .pka 内部嵌入的网络
+$ pkt instructions lab.pka                                       # 提取活动说明文本或 HTML
+$ pkt config       my_lab.pkt --startup                          # 导出设备 IOS running/startup 配置
+$ pkt export       my_lab.pkt --format graphviz                  # 导出 graphviz / netbox / containerlab
+$ pkt audit        my_lab.pkt --bundled-templates                # 审计服务记录与模板残留项
+$ pkt grade        student.pka --against master.pka --csv grades.csv   # 无头自动评分
+$ pkt grade        master.pka --rubric                           # 列出评分细则项
 ```
 
 在仓库目录中也可以直接运行单文件参考脚本 `pt9.py`（直接调用 `libgcrypt`，未打包进 PyPI 分发包）：
@@ -184,7 +188,7 @@ for item in report.failed_items:
 从真实文件采集的设备模板往往残留默认服务记录（例如默认的 AAA 客户端、`serverPool` DHCP 地址池或默认 FTP 账号）。`pkt audit` 会同时输出设备、IP、配置行与服务的原始数量和去重后数量，配合 `--bundled-templates`（或 `--templates`）标出模板残留项，遇到重复项时返回非零退出码：
 
 ```console
-$ pkt audit JASDF_AEWC_JADGE.pkt --templates tools/device_templates.json
+$ pkt audit JASDF_AEWC_JADGE.pkt --bundled-templates
 device_names: 290 raw, 290 distinct
 config lines  : min=78 median=143 max=250 total=22,648 (143 IOS/ASA devices,
                 by model); 22,896 <LINE> elements in 205 RUNNINGCONFIG blocks
@@ -230,7 +234,7 @@ RESULT: FAILED (15 failures, 0 warnings)
 - `tools/harvest_library.py`：从自己的 `.pkt`/`.pka` 文件扩展模板库。
 - `demo/build_demo.py`：6 设备 OSPF 示例，直接 `pip install` 后即可运行。
 
-使用这套工具链生成的两个大型企业级拓扑（已在 PT 9.0.1 中验证打开）位于 [`large-scale-packet-tracer`](https://github.com/aacanadaa/large-scale-packet-tracer)：
+使用这套工具链生成的两个大型企业级拓扑（已在 PT 9.0.1 中验证打开，来自内部 `large-scale-packet-tracer` 基准集）：
 
 | 网络 | 设备数 | 链路数 | 配置行数 | 文件大小 |
 | --- | ---: | ---: | ---: | ---: |

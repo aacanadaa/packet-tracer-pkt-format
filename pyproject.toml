@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "packet-tracer-pkt-format"
 version = "3.3.0"
-description = "Read, write and generate Cisco Packet Tracer .pkt/.pka files offline: byte-exact codec, typed models, and a reverse-engineering reference"
+description = "Read, write, generate, and auto-grade Cisco Packet Tracer .pkt/.pka files offline: byte-exact codec, typed models, and a reverse-engineering reference"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "GPL-3.0-or-later"
@@ -112,3 +112,9 @@ addopts = "-q --strict-markers -m 'not corpus'"
 markers = [
   "corpus: whole-corpus acceptance tests (slow; opt in with -m corpus)",
 ]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]

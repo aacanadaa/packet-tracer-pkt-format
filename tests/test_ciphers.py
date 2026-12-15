@@ -443,8 +443,8 @@ def _pure_eax_decrypt(
         return bytes(p ^ q for p, q in zip(a, b))
 
     def subkeys() -> tuple[bytes, bytes]:
-        l = int.from_bytes(enc(b"\x00" * BLOCK_SIZE), "big")
-        k1 = ((l << 1) ^ (0x87 if l >> 127 else 0)) & ((1 << 128) - 1)
+        zero_block = int.from_bytes(enc(b"\x00" * BLOCK_SIZE), "big")
+        k1 = ((zero_block << 1) ^ (0x87 if zero_block >> 127 else 0)) & ((1 << 128) - 1)
         k1b = k1.to_bytes(16, "big")
         k2 = ((k1 << 1) ^ (0x87 if k1 >> 127 else 0)) & ((1 << 128) - 1)
         return k1b, k2.to_bytes(16, "big")

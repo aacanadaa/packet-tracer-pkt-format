@@ -14,7 +14,6 @@ import pytest
 
 from pkt_core import (
     DeviceScore,
-    GradeItem,
     GradeReport,
     Lab as BuilderLab,
     decode,

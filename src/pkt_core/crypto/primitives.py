@@ -62,10 +62,10 @@ def _xor(a: bytes, b: bytes) -> bytes:
 # --------------------------------------------------------------------------
 def cmac_subkeys(encrypt_block: EncryptBlock) -> tuple[bytes, bytes]:
     """Derive the CMAC sub-keys ``k1`` and ``k2`` from the block cipher."""
-    l = encrypt_block(b"\x00" * BLOCK_SIZE)
+    zero_block = encrypt_block(b"\x00" * BLOCK_SIZE)
 
-    k1 = (int.from_bytes(l, "big") << 1) & _FULL_MASK
-    if l[0] & 0x80:
+    k1 = (int.from_bytes(zero_block, "big") << 1) & _FULL_MASK
+    if zero_block[0] & 0x80:
         k1 ^= _R
     k1_b = k1.to_bytes(BLOCK_SIZE, "big")
 

@@ -6,7 +6,7 @@ Packet Tracer をインストールせずに、オフラインで Cisco Packet T
 
 <img src="https://raw.githubusercontent.com/aacanadaa/packet-tracer-pkt-format/main/docs/img/pt_full_topology.png" alt="コードから生成され Packet Tracer 9.0.1 で開かれた 392 台構成のエンタープライズトポロジ" width="100%">
 
-*コードから生成し、Packet Tracer 9.0.1 で開いた画面（[IRUMA-AB および Y-AMLT モデル](https://github.com/aacanadaa/large-scale-packet-tracer)：386 台および 392 台の機器、752 リンク、12 階層にわたる 29,073 行の設定）。*
+*コードから生成し、Packet Tracer 9.0.1 で開いた画面（IRUMA-AB および Y-AMLT モデル：386 台および 392 台の機器、752 リンク、12 階層にわたる 29,073 行の設定）。*
 
 [![PyPI](https://img.shields.io/pypi/v/packet-tracer-pkt-format.svg)](https://pypi.org/project/packet-tracer-pkt-format/)
 [![Docs](https://img.shields.io/badge/docs-aacanadaa.github.io-4c1.svg)](https://aacanadaa.github.io/packet-tracer-pkt-format/)
@@ -28,7 +28,7 @@ Packet Tracer をインストールせずに、オフラインで Cisco Packet T
 $ pip install packet-tracer-pkt-format
 ```
 
-Python 3.10 以上と `pydantic` が必要です。Packet Tracer 本体、コンパイラ、システムの暗号ライブラリは不要です。ピュア Python による Twofish、Serpent、CAST-256 実装を内蔵しており、`libgcrypt` または任意の Rust 拡張（`native/pkt_core_native/`）がインストールされている環境では、高速化のため自動的にそれらが使用されます。
+Python 3.10 以上と `pydantic` が必要です。Packet Tracer 本体、コンパイラ、システムの暗号ライブラリは不要です。ピュア Python による Twofish、Serpent、CAST-256 実装を内蔵しており、`libgcrypt` または任意の Rust 拡張（`pkt_core_native`：[GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) のビルド済みホイール、または `native/pkt_core_native/` からビルド）がインストールされている環境では、高速化のため自動的にそれらが使用されます。
 
 ## クイックスタート
 
@@ -117,8 +117,8 @@ rebuilt = encode_bytes(container.xml, container.format_name, original=container)
 | `pkt_core.crypto.ciphers_pure` | ピュア Python による Twofish、Serpent、CAST-256 |
 | `pkt_core.codec.qcompress` | Qt `qCompress` / `qUncompress` フレーミング |
 | `pkt_core.codec.container` | フォーマット検出、デコード、エンコード |
-| `pkt_core.xml` | 遅延評価・バイト保持型 XML パーサ（PT 固有の仕様や埋め込み HTML を許容） |
-| `pkt_core.models` | 型付きビュー（`Lab`、`Device`、`Port`、`Link`、`Cluster`、`RunningConfig`、各種サービス） |
+| `pkt_core.xml` | 遅延評価・バイト保持型 XML パーサ（`XmlElement.attr_dict()`、`child_elements()`、PT 固有の仕様や埋め込み HTML を許容） |
+| `pkt_core.models` | 型付きビュー（`Lab`、`Device`、`Port`、`Link`、`Cluster`、`RunningConfig`、`startup_config`、`instructions_html`/`instructions_text`、各種サービス） |
 | `pkt_core.builder` | オフラインラボビルダー（`Lab`、`Layout`） |
 | `pkt_core.resources` | 同梱の機器・モジュールテンプレートライブラリおよびシード XML |
 | `pkt_core.audit` | サービス一覧集計、重複検出、テンプレート残存データのサニタイザ |
@@ -138,10 +138,14 @@ $ pkt info    my_lab.pkt                      # コンテナのメタデータ�
 $ pkt unpack  my_lab.pkt -o out/              # XML、機器ごとの IOS 設定、トポロジを展開
 $ pkt pack    out/my_lab.xml -o rebuilt.pkt   # XML をコンテナに再パック
 $ pkt pack    out/my_lab.xml -o rebuilt.pkt --original my_lab.pkt   # XML 未変更時に完全一致のコピーを生成
-$ pkt diff    before.pkt after.pkt            # セマンティック差分
-$ pkt export  my_lab.pkt --format graphviz    # graphviz / netbox / containerlab 出力
-$ pkt audit   my_lab.pkt --bundled-templates  # サービスレコードとテンプレート残存データの監査
-$ pkt grade   student.pka --against master.pka --csv grades.csv     # ヘッドレス自動採点
+$ pkt diff         before.pkt after.pkt                         # セマンティック差分
+$ pkt diff         lab.pka --activity initial:answer             # .pka 内のネットワーク同士を比較
+$ pkt instructions lab.pka                                       # アクティビティの説明文を抽出
+$ pkt config       my_lab.pkt --startup                          # IOS running/startup 設定を出力
+$ pkt export       my_lab.pkt --format graphviz                  # graphviz / netbox / containerlab 出力
+$ pkt audit        my_lab.pkt --bundled-templates                # サービスレコードとテンプレート残存データの監査
+$ pkt grade        student.pka --against master.pka --csv grades.csv   # ヘッドレス自動採点
+$ pkt grade        master.pka --rubric                           # 採点ルーブリック項目を一覧表示
 ```
 
 リポジトリのチェックアウトからは、`libgcrypt` を直接バインドする単体スクリプト `pt9.py`（PyPI パッケージには含まれません）も利用できます：
@@ -184,7 +188,7 @@ for item in report.failed_items:
 実ファイルから抽出した機器テンプレートには、デフォルトのサービスレコード（デフォルトの AAA クライアント、`serverPool` DHCP プール、デフォルトの FTP アカウントなど）が残存していることがあります。`pkt audit` は機器、IP、設定行、サービスの総数（raw）と重複除外数（distinct）を集計し、`--bundled-templates`（または `--templates`）指定時にはテンプレート由来の残存データを検出して、重複がある場合は非ゼロの終了コードを返します：
 
 ```console
-$ pkt audit JASDF_AEWC_JADGE.pkt --templates tools/device_templates.json
+$ pkt audit JASDF_AEWC_JADGE.pkt --bundled-templates
 device_names: 290 raw, 290 distinct
 config lines  : min=78 median=143 max=250 total=22,648 (143 IOS/ASA devices,
                 by model); 22,896 <LINE> elements in 205 RUNNINGCONFIG blocks
@@ -230,7 +234,7 @@ PT 4.1 から 9.0.1 までの実コンテナ 1,058 個すべてにおいて、�
 - `tools/harvest_library.py` — 手持ちの `.pkt`/`.pka` ファイルからテンプレートライブラリを拡張します。
 - `demo/build_demo.py` — `pip install` だけで実行できる、6 台構成の小規模な OSPF デモです。
 
-このツールチェーンで構築され、PT 9.0.1 で動作確認済みの 2 つの大規模ネットワークが [`large-scale-packet-tracer`](https://github.com/aacanadaa/large-scale-packet-tracer) で公開されています：
+このツールチェーンで構築され、PT 9.0.1 で動作確認済みの 2 つの大規模ネットワーク（非公開ベンチマーク `large-scale-packet-tracer` より）：
 
 | ネットワーク | 機器数 | リンク数 | 設定行数 | サイズ |
 | --- | ---: | ---: | ---: | ---: |
