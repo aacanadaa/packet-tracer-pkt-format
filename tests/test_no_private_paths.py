@@ -12,12 +12,17 @@ comment saying why. Keep both lists short.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+
+from pkt_core import Lab, decode
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -39,19 +44,7 @@ ALLOWED_SUBSTRINGS = (
 )
 
 # Whole files exempt from the check.
-ALLOWED_FILES = {
-    # TEMPORARY. Packet Tracer data derived from a competition-style practice lab:
-    # competition-themed `.local` domain names and the original author's recent-file
-    # and extension paths. Left byte-identical on purpose: round-trip, reproducible-build and
-    # fixture tests pin them. Remove these entries once the seed and samples are
-    # sanitised or replaced (see the chore/scrub-private-paths PR, Part B).
-    "src/pkt_core/data/network_seed.xml",
-    "tests/fixtures/unpacked/activity/sample_activity.xml",
-    "tests/fixtures/unpacked/lab/sample_lab.xml",
-    "tests/fixtures/unpacked/lab/configs/R1.cfg",
-    "tests/fixtures/unpacked/lab/configs/R2.cfg",
-    "tools/activity_skeleton.xml",
-}
+ALLOWED_FILES: set[str] = set()
 
 
 def _tracked_files() -> list[str]:
@@ -119,3 +112,49 @@ def test_patterns_catch_examples(line: str) -> None:
 def test_placeholders_pass() -> None:
     assert not _findings("x", 'os.environ.get("PKT_TOOLKIT", "/home/you/...")')
     assert not _findings("x", "<corpus>/recovered/S05.pkt and /home/<user>/checkout")
+
+
+def _assert_clean_container_xml(label: str, xml_bytes: bytes) -> None:
+    xml_text = xml_bytes.decode("utf-8", errors="replace")
+    assert not _findings(label, xml_text)
+
+    root = ET.fromstring(xml_bytes)
+    assert not root.findall(".//RECENT_FILES/FILE"), f"{label}: unexpected RECENT_FILES"
+    assert not root.findall(".//COMMAND_LOGS/LOG_ENTRY"), f"{label}: unexpected COMMAND_LOGS"
+    for fp_el in root.findall(".//SCRIPT_MODULE/FILE_PATH"):
+        fp = (fp_el.text or "").strip()
+        assert not fp or fp.startswith("../extensions/"), (
+            f"{label}: unexpected script module path {fp!r}"
+        )
+    for ds in root.findall(".//DATA_STORE"):
+        raw = "".join((ds.findtext("CONTENT") or "").split())
+        if not raw:
+            continue
+        try:
+            decoded = base64.b64decode(raw, validate=True).decode("utf-8", errors="replace")
+        except binascii.Error:
+            continue
+        ds_id = ds.findtext("ID") or "<unknown>"
+        assert not _findings(f"{label} <DATA_STORE {ds_id}>", decoded)
+        assert "SENTINEL" + " SKY" not in decoded
+        assert "ANSWER" + "-KEY" not in decoded
+
+
+def test_decoded_containers_have_no_private_paths_or_leaked_metadata() -> None:
+    containers = [p for p in _tracked_files() if p.endswith((".pkt", ".pka"))]
+    assert containers, "expected at least one tracked .pkt/.pka container"
+    for rel in containers:
+        _assert_clean_container_xml(f"<decoded> {rel}", decode(REPO / rel).xml)
+
+
+def test_fresh_lab_save_leaks_no_private_paths(tmp_path: Path) -> None:
+    lab_default = Lab()
+    out_default = tmp_path / "default.pkt"
+    lab_default.save(out_default)
+    _assert_clean_container_xml("<Lab.save default>", decode(out_default).xml)
+
+    lab_pruned = Lab()
+    lab_pruned.prune_seed_devices()
+    out_pruned = tmp_path / "pruned.pkt"
+    lab_pruned.save(out_pruned)
+    _assert_clean_container_xml("<Lab.save pruned>", decode(out_pruned).xml)

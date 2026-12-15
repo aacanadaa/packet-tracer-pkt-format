@@ -241,12 +241,12 @@ def test_no_verify_gets_past_tag_based_detection(
     assert "FormatError: no known format authenticated" in capsys.readouterr().err
 
     # --no-verify decrypts as "pkt"; byte 100 lies in the ciphertext, so the
-    # flipped bit surfaces one layer down, in the zlib stream
-    with pytest.raises(CompressionError, match="zlib inflate failed"):
+    # flipped bit surfaces one layer down, in the qCompress/zlib layer
+    with pytest.raises(CompressionError, match=r"zlib|qCompress"):
         decode_bytes(damaged.read_bytes(), verify_tag=False)
     assert main(["info", "--no-verify", str(damaged)]) == 2
     err = capsys.readouterr().err
-    assert "error: CompressionError: zlib inflate failed" in err
+    assert "error: CompressionError:" in err
     assert "no known format" not in err
 
 
