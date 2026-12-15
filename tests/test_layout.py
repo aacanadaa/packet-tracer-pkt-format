@@ -19,16 +19,16 @@ import sys
 from pathlib import Path
 
 import pytest
+from _artefacts import artefact_path, requires_artefacts
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 TOOLS = REPO / "tools"
 
-# delivered artefacts live outside the repo; the migration tool is run against
-# them by the maintainer, so tests operate on copies in tmp_path
-ARTEFACTS = Path(__import__("os").environ.get("ARTEFACT_DIR", "/home/saoria/filedrop/uploads"))
-JADGE = ARTEFACTS / "JASDF_AEWC_JADGE.pkt"
-JADGE_STD = ARTEFACTS / "JASDF_AEWC_JADGE_standard.pkt"
+# delivered artefacts live outside the repo, in $ARTEFACT_DIR; the migration
+# tool is run against them by the maintainer, so tests operate on copies in tmp_path
+JADGE = "JASDF_AEWC_JADGE.pkt"
+JADGE_STD = "JASDF_AEWC_JADGE_standard.pkt"
 
 
 def _load(name: str, path: Path):
@@ -275,9 +275,7 @@ def test_repack_cli(tmp_path, templates):
 # --------------------------------------------------------------------------- #
 # delivered enterprise artefacts: migrate a COPY and verify the result
 # --------------------------------------------------------------------------- #
-needs_artefacts = pytest.mark.skipif(
-    not (JADGE.exists() and JADGE_STD.exists()),
-    reason="delivered .pkt artefacts not available")
+needs_artefacts = requires_artefacts(JADGE, JADGE_STD)
 
 
 @needs_artefacts
@@ -289,6 +287,7 @@ def test_enterprise_artefact_after_repack(tmp_path, src, engine_power, ports):
     """Repack a copy of the shipped artefact and assert the contract:
     zero pairs <= 40, zero below the floor, no label-box overlaps, inside the
     3900x3900 page -- and the power fix survives byte-for-byte."""
+    src = artefact_path(src)
     copy = tmp_path / src.name
     shutil.copyfile(src, copy)
     out = tmp_path / ("repacked-" + src.name)
@@ -321,7 +320,7 @@ def test_enterprise_artefact_after_repack(tmp_path, src, engine_power, ports):
 @needs_artefacts
 def test_enterprise_artefact_nn_min_positive():
     """The NN aggregation must never invent a coincident pair."""
-    for src in (JADGE, JADGE_STD):
+    for src in (artefact_path(JADGE), artefact_path(JADGE_STD)):
         xml = lab_api.decode_bytes(src.read_bytes(), "pkt").xml.decode("utf-8")
         rep = check_layout.analyse(lab_api.parse_devices(xml))
         if rep["coincident"] == 0:

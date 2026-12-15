@@ -1,7 +1,7 @@
 # INTERNET_SOURCES.md — Corpus provenance log
 
 **Project:** Packet Tracer file-format reverse engineering
-**Corpus dir:** `/home/saoria/PacketTracerReverse/corpus/internet/`
+**Corpus dir:** `<corpus>/internet/` (local working copy; not committed)
 **Harvested by:** Corpus Harvest Agent
 **Date:** 2025-10-12
 **Scope:** real, public, legitimate Cisco Packet Tracer practice files (`.pkt`, `.pka`) only.

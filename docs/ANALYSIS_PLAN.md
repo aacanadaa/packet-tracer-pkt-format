@@ -27,7 +27,7 @@ One premise in the original brief is **disproven by evidence** and is corrected 
 | Distinct by SHA-256 | **1,026** | after cross-source dedup |
 | Decodes — modern container | **865** | 508 `PACKETTRACER5`, 357 `PACKETTRACER5_ACTIVITY` |
 | Fails — **legacy container** | **193** | the reverse-engineering target |
-| Local CyberPatriot corpus | 18 distinct | all modern, all decode |
+| Local competition-style corpus | 18 distinct | all modern, all decode |
 
 ---
 
@@ -35,13 +35,13 @@ One premise in the original brief is **disproven by evidence** and is corrected 
 
 Three independent populations, so a defect in one cannot blind us:
 
-1. **Local CyberPatriot labs** — 69 paths, 18 distinct payloads. All modern, all decode.
+1. **Local competition-style practice labs** — 69 paths, 18 distinct payloads. All modern, all decode.
    Useful for the *packaging* path (`.pka` scoring trees, activity-wizard passwords).
 2. **Internet harvest** — 1,026 distinct payloads across ~40 repos, English/Portuguese/Hungarian.
    The statistical backbone for the schema work and the source of the legacy set.
-3. **Local storage artefacts** (`/mnt/oldpc`) — see `CORPUS_REPORT.md` §9. **Not required.**
-   31 files were unreadable, but 9 are exact duplicates and ~6 are reproducible from the
-   in-tree generator; the ~11 genuinely unique files are marginal. No further access needed.
+3. **Local storage artefacts** (a damaged secondary disk) — see `CORPUS_REPORT.md` §9. **Not required.**
+   31 files were unreadable, but 14 share a name with a payload secured elsewhere and 8 are
+   reproducible from the in-tree generator; the 9 remaining paths are marginal. No further access needed.
 
 Full SHA-256 manifest, sizes, entropy and header census are in
 [`CORPUS_REPORT.md`](CORPUS_REPORT.md); per-file decode status in [`CORPUS_INDEX.tsv`](../corpus/CORPUS_INDEX.tsv).
@@ -228,8 +228,8 @@ production quality on the modern family without it.
 
 ## 7. Explicitly out of scope / not blocking
 
-* `/mnt/oldpc` recovery — assessed, low value (see `CORPUS_REPORT.md` §9). **Not needed.**
-* `icc2026.zip` — password forgotten; dropped by request.
+* Damaged-disk recovery — assessed, low value (see `CORPUS_REPORT.md` §9). **Not needed.**
+* A password-protected ZIP in the local corpus — password forgotten; dropped by request.
 * Full PT 5.x *application* reverse engineering — only needed if WS-1 L1–L5 fail.
 
 ## 8. Decisions taken

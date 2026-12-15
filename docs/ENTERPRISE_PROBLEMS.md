@@ -823,7 +823,7 @@ which is what makes the published hash a checkable claim rather than a receipt.
 Three absolute paths from the author's machine had leaked into the package:
 `run_all.sh` pointed `PY` at a venv in a *different* checkout, and both
 `build_jasdf_aewc.py` and `validate.py` defaulted `PKT_TOOLKIT` to
-`/home/saoria/...`. `run_all.sh` now uses `${PY:-python3}`, discovers the toolkit
+`<local-dir>/...`. `run_all.sh` now uses `${PY:-python3}`, discovers the toolkit
 by searching upwards for `tools/lab_api.py` + `src/pkt_core`, verifies `pkt_core`
 is importable, and fails with an actionable message instead of a traceback.
 

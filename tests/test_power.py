@@ -28,7 +28,6 @@ cannot recur.
 from __future__ import annotations
 
 import importlib.util
-import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -41,9 +40,9 @@ sys.path.insert(0, str(REPO))  # pt9 (same convention as tests/test_pt9.py)
 sys.path.insert(0, str(REPO / "src"))
 TOOLS = REPO / "tools"
 
-# where the delivered enterprise artefacts live (outside the repo); override
-# with ARTEFACT_DIR when they move
-ARTEFACT_DIR = Path(os.environ.get("ARTEFACT_DIR", "/home/saoria/filedrop/uploads"))
+# the delivered enterprise artefacts live outside the repo, in $ARTEFACT_DIR
+# (no default: see tests/_artefacts.py)
+from _artefacts import artefact_path, requires_artefacts  # noqa: E402
 
 from pkt_core import decode  # noqa: E402
 from pkt_core.models import Lab  # noqa: E402
@@ -291,10 +290,7 @@ def test_powered_reads_absent_as_off(power_lab: Lab) -> None:
 # shipped enterprise artefacts
 # --------------------------------------------------------------------------- #
 def _artefact(name: str) -> Path:
-    path = ARTEFACT_DIR / name
-    if not path.is_file():
-        pytest.skip(f"artefact not present: {path}")
-    return path
+    return artefact_path(name)
 
 
 def _off_devices(path: Path) -> list[tuple[str, str]]:
@@ -302,6 +298,7 @@ def _off_devices(path: Path) -> list[tuple[str, str]]:
     return [(d.name, d.power_state) for d in lab.devices if d.power_state != "true"]
 
 
+@requires_artefacts("JASDF_AEWC_JADGE.pkt")
 def test_enterprise_artefact_has_no_unpowered_device():
     """After the fix, every one of the 290 devices (the 10 aggregation
     switches included) must be POWER=true."""
@@ -319,6 +316,7 @@ def test_enterprise_artefact_has_no_unpowered_device():
         assert agg[name] == "true", name
 
 
+@requires_artefacts("JASDF_AEWC_JADGE_standard.pkt")
 def test_standard_artefact_has_no_unpowered_device():
     path = _artefact("JASDF_AEWC_JADGE_standard.pkt")
     assert _off_devices(path) == []
@@ -327,6 +325,7 @@ def test_standard_artefact_has_no_unpowered_device():
     assert all(d.power_state == "true" for d in lab.devices)
 
 
+@requires_artefacts("JASDF_AEWC_JADGE.pkt")
 def test_enterprise_artefact_port_power_untouched():
     """The device-level fix must not have blanket-set <PORT><POWER>: the
     enterprise model's ports keep their recorded per-port state (all cabled

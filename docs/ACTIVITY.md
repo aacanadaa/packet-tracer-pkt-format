@@ -143,8 +143,8 @@ activity.Activity("reference.pkt") \
 ```
 
 * Pick a reference activity whose tree already contains device nodes of the
-  classes you need (a router activity for routers, …).  `ApexDefense`-style
-  competition activities are rich sources (2911, 2960, 3560, PC-PT, Server-PT…).
+  classes you need (a router activity for routers, …).  Large multi-device
+  practice activities are rich sources (2911, 2960, 3560, PC-PT, Server-PT…).
 * `scoring.derive_values(answer)` reads interface IPs/masks, `no shutdown`, device
   model and end-device gateway from the answer network and feeds them in as the
   expected `nodeValue`s.

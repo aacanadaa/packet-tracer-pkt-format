@@ -1115,7 +1115,7 @@ Then the checks no tool can make for you:
   ```
 
   This is not hypothetical — a sweep of this repo found **seven** scripts that hardcoded
-  `/home/saoria/testing/packet-tracer-pkt-format`, a *different, stale checkout*. They
+  `/home/<user>/<old-checkout>/packet-tracer-pkt-format`, a *different, stale checkout*. They
   worked on the author's box (the path existed) and silently imported old code, and would
   have died with `ModuleNotFoundError` anywhere else. Two of them were called by
   `run_all.sh`. Resolve the toolchain instead of pinning it:
