@@ -2,6 +2,9 @@
 
 Read, write, generate, and auto-grade Cisco Packet Tracer `.pkt` labs and `.pka` activities offline, without Packet Tracer installed.
 
+> Independent, unofficial project. Not affiliated with or endorsed by Cisco
+> Systems. "Cisco" and "Packet Tracer" are trademarks of Cisco Systems, Inc.
+
 This repo documents the Packet Tracer file format (both legacy PT 4.1–5.3.2 and modern PT 5.3.3–9.0.1 containers) and provides a Python library (`pkt_core`) that round-trips unchanged files byte for byte, a CLI (`pkt`), a headless `.pka`/`.pkt` auto-grader (`pkt grade`), and an offline lab builder that writes devices, modules, cables, IOS configs, PC IPs, instructions, activity-wizard passwords, and scoring trees directly to `.pkt`/`.pka` files.
 
 <img src="https://raw.githubusercontent.com/aacanadaa/packet-tracer-pkt-format/main/docs/img/pt_full_topology.png" alt="392-device Packet Tracer enterprise topology generated from code and opened in Packet Tracer 9.0.1" width="100%">
@@ -14,7 +17,6 @@ This repo documents the Packet Tracer file format (both legacy PT 4.1–5.3.2 an
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/suoim)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![No Packet Tracer needed](https://img.shields.io/badge/Packet_Tracer-not_required-32d74b.svg)](#quickstart)
-[![Cisco Packet Tracer](https://img.shields.io/badge/Cisco_Packet_Tracer-1BA0D7?style=flat&logo=cisco&logoColor=white)](#format-support)
 
 **Languages:** English | [简体中文](README.zh-CN.md) | [日本語](README_ja.md)
 

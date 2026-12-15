@@ -2,6 +2,9 @@
 
 Packet Tracer をインストールせずに、オフラインで Cisco Packet Tracer の `.pkt` ラボファイルや `.pka` 採点付きアクティビティを読み取り・編集・生成・自動採点できます。
 
+> 本プロジェクトは独立した非公式プロジェクトであり、Cisco Systems とは提携しておらず、同社の承認も受けていません。
+> 「Cisco」および「Packet Tracer」は Cisco Systems, Inc. の商標です。
+
 本リポジトリは、Packet Tracer のファイル形式（旧形式の PT 4.1–5.3.2 および現代の PT 5.3.3–9.0.1 コンテナの両方）を文書化し、未変更のファイルをバイト単位で完全往復（ラウンドトリップ）できる Python ライブラリ（`pkt_core`）、CLI（`pkt`）、ヘッドレス `.pka`/`.pkt` 自動採点エンジン（`pkt grade`）、および機器・モジュール・ケーブル・IOS 設定・PC の IP・課題説明文・Activity Wizard パスワード・採点ツリーを `.pkt`/`.pka` ファイルへ直接書き出すオフラインラボビルダーを提供します。
 
 <img src="https://raw.githubusercontent.com/aacanadaa/packet-tracer-pkt-format/main/docs/img/pt_full_topology.png" alt="コードから生成され Packet Tracer 9.0.1 で開かれた 392 台構成のエンタープライズトポロジ" width="100%">
@@ -14,7 +17,6 @@ Packet Tracer をインストールせずに、オフラインで Cisco Packet T
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/suoim)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![No Packet Tracer needed](https://img.shields.io/badge/Packet_Tracer-not_required-32d74b.svg)](#クイックスタート)
-[![Cisco Packet Tracer](https://img.shields.io/badge/Cisco_Packet_Tracer-1BA0D7?style=flat&logo=cisco&logoColor=white)](#対応フォーマット)
 
 **Languages:** [English](README.md) | [简体中文](README.zh-CN.md) | 日本語
 

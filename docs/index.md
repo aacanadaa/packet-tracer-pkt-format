@@ -4,6 +4,9 @@ description: Reverse-engineered documentation for the Cisco Packet Tracer .pkt a
 
 # Cisco Packet Tracer `.pkt` / `.pka` — format documentation and toolkit
 
+> Independent, unofficial project. Not affiliated with or endorsed by Cisco
+> Systems. "Cisco" and "Packet Tracer" are trademarks of Cisco Systems, Inc.
+
 Packet Tracer save files have **no magic header** and are fully encrypted, so `file`,
 `strings` and hex dumps show nothing but noise. These pages document the container —
 both families, PT 4.1 through 9.0.1 — and the tooling that reads, writes, generates,
