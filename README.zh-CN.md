@@ -8,7 +8,7 @@
 
 *由代码生成并在 Packet Tracer 9.0.1 中打开（IRUMA-AB 与 Y-AMLT 模型：386 / 392 台设备，752 条链路，29,073 行配置，共 12 层）。*
 
-[![PyPI](https://img.shields.io/pypi/v/packet-tracer-pkt-format.svg)](https://pypi.org/project/packet-tracer-pkt-format/)
+[![GitHub Release](https://img.shields.io/github/v/release/aacanadaa/packet-tracer-pkt-format.svg)](https://github.com/aacanadaa/packet-tracer-pkt-format/releases/latest)
 [![Docs](https://img.shields.io/badge/docs-aacanadaa.github.io-4c1.svg)](https://aacanadaa.github.io/packet-tracer-pkt-format/)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/suoim)
@@ -25,8 +25,10 @@
 ## 安装
 
 ```console
-$ pip install packet-tracer-pkt-format
+$ pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git
 ```
+
+也可以指定发布标签（例如 `@v3.3.0`），直接从 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 安装 `.whl`，或使用容器镜像（`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`）。*（PyPI 上遗留的 `0.4.1` 版本已不再维护。）*
 
 需要 Python 3.10+，运行时仅依赖 `pydantic`，不需要安装 Packet Tracer、编译器或系统加密库。库内自带纯 Python 实现的 Twofish、Serpent 和 CAST-256；如果环境中有 `libgcrypt` 或安装了可选的 Rust 扩展（`pkt_core_native`，可在 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 下载预编译 wheel 或从 `native/pkt_core_native/` 构建），会自动优先使用加速后端。
 
@@ -148,7 +150,7 @@ $ pkt grade        student.pka --against master.pka --csv grades.csv   # 无头�
 $ pkt grade        master.pka --rubric                           # 列出评分细则项
 ```
 
-在仓库目录中也可以直接运行单文件参考脚本 `pt9.py`（直接调用 `libgcrypt`，未打包进 PyPI 分发包）：
+在仓库目录中也可以直接运行单文件参考脚本 `pt9.py`（直接调用 `libgcrypt`，未包含在安装包中）：
 
 ```console
 $ python3 pt9.py info   my_lab.pkt

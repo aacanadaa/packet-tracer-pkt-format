@@ -14,7 +14,7 @@ running-configs, activity instructions — without Packet Tracer installed.
 ## Install
 
 ```console
-pip install packet-tracer-pkt-format
+pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git
 ```
 
 Python 3.10+, one runtime dependency (`pydantic`). No Packet Tracer, no compiler,
