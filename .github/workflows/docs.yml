@@ -13,6 +13,7 @@ on:
       - "README.zh-CN.md"
       - "README_ja.md"
       - "FORMAT.md"
+      - "tools/build_pep503_index.py"
       # so a change to this workflow runs it, rather than silently waiting for
       # the next docs edit
       - ".github/workflows/docs.yml"
@@ -27,7 +28,11 @@ on:
       - "README.zh-CN.md"
       - "README_ja.md"
       - "FORMAT.md"
+      - "tools/build_pep503_index.py"
       - ".github/workflows/docs.yml"
+  workflow_run:
+    workflows: ["Publish"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -67,6 +72,11 @@ jobs:
         run: mkdocs build --strict
         env:
           NO_MKDOCS_2_WARNING: "1"
+
+      - name: Generate PEP 503 package index
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python tools/build_pep503_index.py --out site/simple
 
       - name: Is Pages enabled?
         id: pages

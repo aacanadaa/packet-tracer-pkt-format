@@ -11,6 +11,20 @@ container images are unified under standard `v*` tags (`v2.0.0`). Earlier
 `0.3.0`–`0.4.3` library releases were tagged `sdk-v0.*` because `v1.2.0` and
 `v1.3.0` had previously been used for revisions of `SKILL.md`.
 
+## [3.3.1] — 2026-12-14
+
+### Added
+
+- **Self-hosted PEP 503 `/simple/` package index (`tools/build_pep503_index.py`, `.github/workflows/docs.yml`)**: Automatically generates a PEP 503 index from GitHub Releases on GitHub Pages (`https://aacanadaa.github.io/packet-tracer-pkt-format/simple/`) covering both `packet-tracer-pkt-format` and prebuilt `pkt-core-native` wheels.
+- **Rust-accelerated multi-arch Docker image (`Dockerfile`, `.github/workflows/publish.yml`)**: Updated `Dockerfile` to a two-stage build that compiles and installs `pkt_core_native`, and enabled `linux/amd64,linux/arm64` GHCR publishing plus Linux `aarch64` (`ubuntu-24.04-arm`) native wheel builds.
+- **CI & community health (`.github/workflows/ci.yml`, `.github/`)**: Added `lint (ruff)` and `test (macos)` CI jobs, `[tool.ruff]` configuration, issue/PR templates, `SECURITY.md`, and `CODE_OF_CONDUCT.md`.
+
+### Changed
+
+- **Git & GitHub Releases distribution (`README*.md`, `docs/`)**: Switched default installation instructions and badges from PyPI to `pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git`, the GitHub Pages PEP 503 index, and GitHub Releases; synced all READMEs and `mkdocs.yml` for `v3.3.x` features.
+- **Modularized grader (`src/pkt_core/grade/`)**: Split `src/pkt_core/grade.py` into `models.py`, `dhcp.py`, `extractors.py`, `evaluator.py`, and `__init__.py` with full backwards-compatibility.
+- **Repository hygiene**: Deduplicated `tools/device_templates.json` and `tools/network_seed.xml` to `src/pkt_core/data/`, removed unused commit-history SVGs from `main`, and fixed broken links in `docs/PT901_COMPATIBILITY.md` and READMEs.
+
 ## [3.3.0] — 2026-12-12
 
 ### Added
