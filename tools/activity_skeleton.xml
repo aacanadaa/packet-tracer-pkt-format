@@ -6684,13 +6684,7 @@ z/EUWkIH2g==
    <UNTRUSTED_PUBLISHERS/>
   </IPC_MANAGER>
   <IPC_ALLOWREMOTEAPPS>false</IPC_ALLOWREMOTEAPPS>
-  <RECENT_FILES>
-   <FILE>/home/local/Downloads/ApexDefense_Answer_Key.pkt</FILE>
-   <FILE>/home/local/cyberpatriot_lab/ApexDefense_Answer_Key.pkt</FILE>
-   <FILE>/home/local/pt/saves/ptalb.pka</FILE>
-   <FILE>/home/local/Documents/uwu.pkt</FILE>
-   <FILE>/home/local/Documents/JSDF-AWACS-FINAL-ANSWER.pkt.pka</FILE>
-  </RECENT_FILES>
+  <RECENT_FILES/>
   <PORTNOTSHOWNONMOUSEOVER>false</PORTNOTSHOWNONMOUSEOVER>
   <INTERFACE_LOCK>false,false,false,false,false,false,false,false</INTERFACE_LOCK>
   <ALGORITHM_SETTINGS>
@@ -6719,23 +6713,6 @@ z/EUWkIH2g==
   <SHOW_DEV_MODEL_LABEL>false</SHOW_DEV_MODEL_LABEL>
   <SCRIPT_MODULE_MANAGER>
    <SCRIPT_MODULES>
-    <SCRIPT_MODULE>
-     <FILE_PATH>../../../../../home/local/pt/extensions/V5.2.pts</FILE_PATH>
-     <SCRIPT_MODULE_DATA>
-      <SCRIPT_DATA_STORES>
-       <DATA_STORE>
-        <ID>code</ID>
-        <CONTENT><![CDATA[]]></CONTENT>
-       </DATA_STORE>
-       <DATA_STORE>
-        <ID>history</ID>
-        <CONTENT><![CDATA[WyJhZGREZXZpY2UoXCJSMVwiLCBcIjI5NjBcIiwgMjAwLCAyMDApOyIsImFkZERldmljZShcIlIxXCIsIFwiMjkxMVwiLCAyMDAsIDIwMCk7IiwiYWRkTGluayhcIlNXMVwiLCBcIkZhc3RFdGhlcm5ldDAvMVwiLCBcIlBDMVwiLCBcIkZhc3RFdGhlcm5ldDBcIiwgXCJzdHJhaWdodFwiKTtcbiIsImNvbmZpZ3VyZUlvc0RldmljZShcIkNPUkUtUjFcIixcbiAgICBcImVuYWJsZVxcblwiICtcbiAgICBcImNvbmZpZ3VyZSB0ZXJtaW5hbFxcblwiICtcbiAgICBcImFjY2Vzcy1saXN0IDEwMSBkZW55IGljbXAgMTkyLjE2OC4xLjAgMC4wLjAuMjU1IDE5Mi4xNjguMC4wIDAuMC4wLjI1NSBlY2hvXFxuXCIgK1xuICAgIFwiYWNjZXNzLWxpc3QgMTAxIHBlcm1pdCBpcCBhbnkgYW55XFxuXCIgK1xuICAgIFwiaW50ZXJmYWNlIEdpZ2FiaXRFdGhlcm5ldDAvMFxcblwiICtcbiAgICBcImlwIGFjY2Vzcy1ncm91cCAxMDEgaW5cXG5cIiArXG4gICAgXCJlbmRcXG5cIiArXG4gICAgXCJ3cml0ZSBtZW1vcnlcIlxuICApOyIsImNvbmZpZ3VyZUlvc0RldmljZShcIkNPUkUtUjFcIixcImVuYWJsZVxcblwiICtcImNvbmZpZ3VyZSB0ZXJtaW5hbFxcblwiICtcImFjY2Vzcy1saXN0IDEwMSBkZW55IGljbXAgMTkyLjE2OC4xLjAgMC4wLjAuMjU1IDE5Mi4xNjguMC4wIDAuMC4wLjI1NSBlY2hvXFxuXCIgK1wiYWNjZXNzLWxpc3QgMTAxIHBlcm1pdCBpcCBhbnkgYW55XFxuXCIgK1wiaW50ZXJmYWNlIEdpZ2FiaXRFdGhlcm5ldDAvMFxcblwiICtcImlwIGFjY2Vzcy1ncm91cCAxMDEgaW5cXG5cIiArXCJlbmRcXG5cIiArXCJ3cml0ZSBtZW1vcnlcIik7Il0=]]></CONTENT>
-       </DATA_STORE>
-      </SCRIPT_DATA_STORES>
-      <EXTERNAL_NETWORK_ACCESS_ALLOW_STATE>0</EXTERNAL_NETWORK_ACCESS_ALLOW_STATE>
-      <EXTERNAL_SERVER_OPERATION_ALLOW_STATES/>
-     </SCRIPT_MODULE_DATA>
-    </SCRIPT_MODULE>
     <SCRIPT_MODULE>
      <FILE_PATH>../extensions/ActivitySequencer/ActivitySequencer.pts</FILE_PATH>
      <SCRIPT_MODULE_DATA>
