@@ -35,7 +35,7 @@ $ pip install --no-deps --index-url https://aacanadaa.github.io/packet-tracer-pk
 # 这里特意使用 --index-url 加 --no-deps：这两个包只会从本项目的索引获取，不会去 PyPI 查找（请勿改回 --extra-index-url）。
 ```
 
-也可以指定发布标签（例如 `@v3.3.1`），直接从 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 安装 `.whl`，或使用容器镜像（`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`，已内置 `pkt_core_native`）。*（PyPI 上遗留的 `0.4.1` 版本已不再维护。）*
+也可以指定发布标签（例如 `@v3.3.2`），直接从 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 安装 `.whl`，或使用容器镜像（`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`，已内置 `pkt_core_native`）。*（PyPI 上遗留的 `0.4.1` 版本已不再维护。）*
 
 需要 Python 3.10+，运行时仅依赖 `pydantic`，不需要安装 Packet Tracer、编译器或系统加密库。库内自带纯 Python 实现的 Twofish、Serpent 和 CAST-256；如果环境中有 `libgcrypt` 或安装了可选的 Rust 扩展（`pkt_core_native`，可在 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 下载预编译 wheel 或从 `native/pkt_core_native/` 构建），会自动优先使用加速后端。
 

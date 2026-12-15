@@ -11,6 +11,14 @@ container images are unified under standard `v*` tags (`v2.0.0`). Earlier
 `0.3.0`–`0.4.3` library releases were tagged `sdk-v0.*` because `v1.2.0` and
 `v1.3.0` had previously been used for revisions of `SKILL.md`.
 
+## [3.3.2] — 2026-12-15
+
+### Changed
+
+- **Sanitised bundled seed, activity skeleton, and sample fixtures**: Replaced legacy credentials, example domain names, recent-file lists, script modules, and command logs in `src/pkt_core/data/network_seed.xml` and `tools/activity_skeleton.xml` with neutral lab defaults (`example.local`, `labkey`, `labsecret`), and regenerated `corpus/samples/sample_lab.pkt`, `corpus/samples/sample_activity.pka`, and `tests/fixtures/unpacked/` cleanly.
+- **CI hygiene guard (`tests/test_no_private_paths.py`)**: Removed temporary allowlist exemptions and added decoded-container and `Lab().save()` checks to verify tracked `.pkt`/`.pka` files and generated labs carry no private paths or leaked metadata.
+- **Rebuilt release artifacts**: Replaced legacy release wheels/sdists with clean `v3.3.2` packages, native Rust accelerator wheels, multi-arch GHCR images, and refreshed PEP 503 package index.
+
 ## [3.3.1] — 2026-12-14
 
 ### Added

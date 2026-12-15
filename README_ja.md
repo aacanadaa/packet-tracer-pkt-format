@@ -35,7 +35,7 @@ $ pip install --no-deps --index-url https://aacanadaa.github.io/packet-tracer-pk
 # --index-url と --no-deps は意図的な指定です。この 2 つのパッケージは PyPI ではなく本プロジェクトのインデックスからのみ取得されます（--extra-index-url に戻さないでください）。
 ```
 
-リリースタグを指定する（例: `@v3.3.1`）、[GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) から `.whl` を直接インストールする、またはコンテナイメージ（`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`、`pkt_core_native` 同梱）を利用することもできます。*（PyPI に残っている旧版の `0.4.1` はメンテナンスされていません。）*
+リリースタグを指定する（例: `@v3.3.2`）、[GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) から `.whl` を直接インストールする、またはコンテナイメージ（`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`、`pkt_core_native` 同梱）を利用することもできます。*（PyPI に残っている旧版の `0.4.1` はメンテナンスされていません。）*
 
 Python 3.10 以上と `pydantic` が必要です。Packet Tracer 本体、コンパイラ、システムの暗号ライブラリは不要です。ピュア Python による Twofish、Serpent、CAST-256 実装を内蔵しており、`libgcrypt` または任意の Rust 拡張（`pkt_core_native`：[GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) のビルド済みホイール、または `native/pkt_core_native/` からビルド）がインストールされている環境では、高速化のため自動的にそれらが使用されます。
 

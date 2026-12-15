@@ -35,7 +35,7 @@ $ pip install --no-deps --index-url https://aacanadaa.github.io/packet-tracer-pk
 # --index-url + --no-deps is deliberate: pip fetches these two packages only from our index, never from PyPI (don't switch it to --extra-index-url).
 ```
 
-You can also pin a release tag (e.g. `@v3.3.1`), install a `.whl` directly from [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases), or run the container image (`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`, which bundles `pkt_core_native`). *(The legacy `0.4.1` listing on PyPI is unmaintained.)*
+You can also pin a release tag (e.g. `@v3.3.2`), install a `.whl` directly from [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases), or run the container image (`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`, which bundles `pkt_core_native`). *(The legacy `0.4.1` listing on PyPI is unmaintained.)*
 
 Requires Python 3.10+ and `pydantic`. No Packet Tracer installation, compiler, or system crypto library is required. Pure-Python Twofish, Serpent, and CAST-256 implementations are built in; if `libgcrypt` or the optional Rust extension (`pkt_core_native`, with prebuilt wheels attached to [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) or buildable from `native/pkt_core_native/`) is installed, they are used automatically for speed.
 
