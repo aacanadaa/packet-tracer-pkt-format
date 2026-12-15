@@ -27,6 +27,7 @@ from xml.etree.ElementTree import fromstring as et_fromstring
 
 import pytest
 
+from _artefacts import artefact_path, requires_artefacts
 from pkt_core import decode_bytes, encode_bytes
 from pkt_core.audit import (
     DEFAULT_LEFTOVER_RULES,
@@ -57,12 +58,10 @@ from pkt_core.models.services import (
 REPO = Path(__file__).resolve().parent.parent
 TEMPLATES_JSON = REPO / "src" / "pkt_core" / "data" / "device_templates.json"
 GENERATOR = REPO / "generators" / "jasdf_aewc" / "build_jasdf_aewc.py"
-REAL_ARTEFACT = Path(os.environ.get("ARTEFACT_DIR", "<local-dir>/artefacts")) / "JASDF_AEWC_JADGE.pkt"
+REAL_ARTEFACT_NAME = "JASDF_AEWC_JADGE.pkt"
 
-needs_real = pytest.mark.skipif(
-    not REAL_ARTEFACT.exists(),
-    reason="shipped enterprise artefact not available",
-)
+# The shipped enterprise artefact lives outside the repo, in $ARTEFACT_DIR.
+needs_real = requires_artefacts(REAL_ARTEFACT_NAME)
 needs_generator = pytest.mark.skipif(
     not GENERATOR.exists(),
     reason="vendored JASDF generator not available",
@@ -496,7 +495,7 @@ def test_real_artefact_service_counts_are_the_measured_truth() -> None:
     rather than a regression -- the defect behaviour is pinned by the synthetic
     fixtures above instead.
     """
-    lab = Lab.from_bytes(decode_bytes(REAL_ARTEFACT.read_bytes(), "pkt").xml)
+    lab = Lab.from_bytes(decode_bytes(artefact_path(REAL_ARTEFACT_NAME).read_bytes(), "pkt").xml)
     leftovers = TemplateLeftovers.from_device_templates_json(TEMPLATES_JSON)
     inv = inventory(lab, leftovers=leftovers)
 
@@ -543,14 +542,14 @@ def test_real_artefact_validator_passes_and_catches_a_synthetic_duplicate() -> N
     So: assert the real file passes, and prove the detector works against a
     deliberately corrupted copy of it.
     """
-    lab = Lab.from_bytes(decode_bytes(REAL_ARTEFACT.read_bytes(), "pkt").xml)
+    lab = Lab.from_bytes(decode_bytes(artefact_path(REAL_ARTEFACT_NAME).read_bytes(), "pkt").xml)
     leftovers = TemplateLeftovers.from_device_templates_json(TEMPLATES_JSON)
     report = validate_lab(lab, leftovers=leftovers)
     assert report.ok, [f.message for f in report.findings]
     assert not report.findings
 
     # corrupt a copy: duplicate one device's first AAA client record
-    doc = decode_bytes(REAL_ARTEFACT.read_bytes(), "pkt").xml
+    doc = decode_bytes(artefact_path(REAL_ARTEFACT_NAME).read_bytes(), "pkt").xml
     marker = b"<CLIENT>"
     at = doc.index(marker)
     end = doc.index(b"</CLIENT>", at) + len(b"</CLIENT>")
@@ -567,7 +566,7 @@ def test_real_artefact_needs_no_sanitising() -> None:
     """Sanitising the shipped artefact must be a no-op: the generator already
     stripped the template residue, so anything left to remove would mean the
     build regressed."""
-    lab = Lab.from_bytes(decode_bytes(REAL_ARTEFACT.read_bytes(), "pkt").xml)
+    lab = Lab.from_bytes(decode_bytes(artefact_path(REAL_ARTEFACT_NAME).read_bytes(), "pkt").xml)
     leftovers = TemplateLeftovers.from_device_templates_json(TEMPLATES_JSON)
     report = sanitize_template_leftovers(lab, leftovers=leftovers)
     assert report.total == 0, report.as_dict()

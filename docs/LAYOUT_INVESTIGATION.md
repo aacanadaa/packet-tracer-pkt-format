@@ -2,7 +2,7 @@
 
 Status: investigation only (`tools/`, `src/` untouched).
 Scope: `JASDF_AEWC_JADGE.pkt` (290 devices) and `JASDF_AEWC_JADGE_standard.pkt`
-(199 devices) from `filedrop/uploads/`, the generator source in
+(199 devices) from `$ARTEFACT_DIR` (a local, uncommitted folder), the generator source in
 `JASDF_AEWC_source.zip`, `tools/build_large_topology.py` + `tools/lab_api.py`,
 and 15 human-authored corpus files from `../corpus/internet/`
 (index: `../corpus/CORPUS_INDEX.tsv`, `decode_status == OK`).

@@ -108,9 +108,10 @@ exclude_lines = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q --strict-markers -m 'not corpus'"
+addopts = "-q --strict-markers -m 'not corpus and not artefact'"
 markers = [
   "corpus: whole-corpus acceptance tests (slow; opt in with -m corpus)",
+  "artefact: checks of large generated labs kept out of the repo (needs ARTEFACT_DIR; opt in with -m artefact)",
 ]
 
 [tool.ruff]
