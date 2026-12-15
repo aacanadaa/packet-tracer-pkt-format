@@ -11,7 +11,6 @@ point is not exhaustive fuzzing but that no input class reaches a crash.
 
 from __future__ import annotations
 
-import zlib
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -19,8 +18,7 @@ from hypothesis import strategies as st
 
 from pkt_core import decode_bytes, encode_bytes
 from pkt_core.codec.container import detect_format
-from pkt_core.codec.qcompress import qcompress, quncompress
-from pkt_core.crypto.stream import layer_b
+from pkt_core.codec.qcompress import quncompress
 from pkt_core.errors import (
     CompressionError,
     FormatError,

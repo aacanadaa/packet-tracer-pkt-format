@@ -1287,8 +1287,7 @@ Shipped libraries: `tools/device_templates.json` (137 models, 78 modules),
 `generators/jasdf_aewc/` is the 290-device lab that rules 1–6 came from. A second,
 386-device lab — an automated container terminal with 12 ship-to-shore cranes, 16
 yard blocks, an AGV fleet, a customs enclave and an industrial OT estate — was
-built on the same toolkit and is published with its full gate history at
-[`aacanadaa/large-scale-packet-tracer`](https://github.com/aacanadaa/large-scale-packet-tracer).
+built on the same toolkit (internal `large-scale-packet-tracer` reference model).
 Rules 7 and 8 come from it, and it is the reference for:
 
 - deriving each port's role from its peer instead of a hand-maintained list;

@@ -221,12 +221,14 @@ def test_check_layout_flags_overlap_and_off_page():
 # --------------------------------------------------------------------------- #
 @pytest.fixture(scope="module")
 def templates():
-    return lab_api.load_templates(str(TOOLS / "device_templates.json"))
+    data_dir = TOOLS.parent / "src" / "pkt_core" / "data"
+    return lab_api.load_templates(str(data_dir / "device_templates.json"))
 
 
 def _build_lab(path: Path, templates, n: int = 12) -> None:
     models, modules = templates
-    lab = lab_api.Lab(str(TOOLS / "network_seed.xml"), models, modules)
+    data_dir = TOOLS.parent / "src" / "pkt_core" / "data"
+    lab = lab_api.Lab(str(data_dir / "network_seed.xml"), models, modules)
     lab.prune_seed_devices()
     for i in range(n):
         lab.add_device("2911", f"R{i}", 100 + (i % 5) * 30,

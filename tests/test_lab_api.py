@@ -39,13 +39,15 @@ SEED_NAMES = {"SW1", "R1", "R2", "PC-A", "PC-B", "Server", "Power Distribution D
 
 @pytest.fixture(scope="module")
 def templates():
-    return lab_api.load_templates(str(TOOLS / "device_templates.json"))
+    data_dir = TOOLS.parent / "src" / "pkt_core" / "data"
+    return lab_api.load_templates(str(data_dir / "device_templates.json"))
 
 
 @pytest.fixture()
 def lab(templates):
     models, modules = templates
-    return lab_api.Lab(str(TOOLS / "network_seed.xml"), models, modules)
+    data_dir = TOOLS.parent / "src" / "pkt_core" / "data"
+    return lab_api.Lab(str(data_dir / "network_seed.xml"), models, modules)
 
 
 def _device_count(lab) -> int:

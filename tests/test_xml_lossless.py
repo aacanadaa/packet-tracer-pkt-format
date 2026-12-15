@@ -19,7 +19,6 @@ from pkt_core.xml import (
     element,
     parse_xml,
     parse_xml_bytes,
-    text,
     write_xml,
 )
 

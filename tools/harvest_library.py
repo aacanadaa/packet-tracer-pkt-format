@@ -112,7 +112,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--saves", nargs="*", default=[])
     ap.add_argument("--activities", nargs="*", default=[])
-    ap.add_argument("--out-models", default=os.path.join(HERE, "device_templates.json"))
+    data_dir = os.path.join(os.path.dirname(HERE), "src", "pkt_core", "data")
+    ap.add_argument("--out-models", default=os.path.join(data_dir, "device_templates.json"))
     ap.add_argument("--out-shapes", default=os.path.join(HERE, "device_shapes.json"))
     a = ap.parse_args()
 

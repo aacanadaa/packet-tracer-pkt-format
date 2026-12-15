@@ -13,17 +13,8 @@ import pytest
 
 from pkt_core import decode_bytes
 from pkt_core.models import (
-    Cable,
-    Cluster,
-    Device,
     Lab,
-    LabOptions,
-    Link,
-    Module,
-    Network,
-    Port,
     RunningConfig,
-    Workspace,
     unknown_children,
 )
 from pkt_core.xml import parse_xml_bytes

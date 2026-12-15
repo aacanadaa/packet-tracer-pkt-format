@@ -45,8 +45,9 @@ lab_api = _load_lab_api()
 
 @pytest.fixture()
 def lab():
-    models, modules = lab_api.load_templates(TOOLS / "device_templates.json")
-    lb = lab_api.Lab(str(TOOLS / "network_seed.xml"), models, modules)
+    data_dir = TOOLS.parent / "src" / "pkt_core" / "data"
+    models, modules = lab_api.load_templates(data_dir / "device_templates.json")
+    lb = lab_api.Lab(str(data_dir / "network_seed.xml"), models, modules)
     lb.prune_seed_devices()
     return lb
 

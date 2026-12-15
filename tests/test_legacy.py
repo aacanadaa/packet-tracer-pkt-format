@@ -235,7 +235,7 @@ def test_all_three_root_elements_are_recognised() -> None:
     from pkt_core import Container
     from pkt_core.crypto.keys import get_format
 
-    spec = get_format("legacy")
+    get_format("legacy")
     for root in ("PACKETTRACER5", "PACKETTRACER5_ACTIVITY", "PACKETTRACER_ACTIVITY"):
         xml = f"<{root}><VERSION>4.1</VERSION></{root}>".encode()
         sealed = encode_bytes(xml, "legacy")
@@ -246,7 +246,7 @@ def test_all_three_root_elements_are_recognised() -> None:
 
 def test_activity_flag_covers_the_legacy_root_name() -> None:
     """Every *_ACTIVITY root marks a scored activity, including PACKETTRACER_ACTIVITY."""
-    spec = get_format("legacy")
+    get_format("legacy")
     for root, expect_activity in (
         ("PACKETTRACER5", False),
         ("PACKETTRACER5_ACTIVITY", True),

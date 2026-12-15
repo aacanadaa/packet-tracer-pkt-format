@@ -1,7 +1,7 @@
 # Enterprise-scale problem catalogue — Y-AMLT container terminal
 
-Every problem hit while producing the 386-device, 380-link Packet Tracer model
-described in [`aacanadaa/large-scale-packet-tracer`](https://github.com/aacanadaa/large-scale-packet-tracer):
+Every problem hit while producing the 386-device, 380-link Y-AMLT Packet Tracer model
+(internal `large-scale-packet-tracer` enterprise topology):
 bugs, workarounds, limitations, dead ends, and "this didn't work, so we did X
 instead" moments.
 
