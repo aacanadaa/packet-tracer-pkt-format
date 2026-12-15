@@ -26,9 +26,12 @@ This repo documents the Packet Tracer file format (both legacy PT 4.1–5.3.2 an
 
 ```console
 $ pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git
+
+# Or install wheel + optional native Rust accelerator via the GitHub Pages PEP 503 index:
+$ pip install --extra-index-url https://aacanadaa.github.io/packet-tracer-pkt-format/simple/ packet-tracer-pkt-format pkt-core-native
 ```
 
-You can also pin a release tag (e.g. `@v3.3.0`), install a `.whl` directly from [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases), or run the container image (`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`). *(The legacy `0.4.1` listing on PyPI is unmaintained.)*
+You can also pin a release tag (e.g. `@v3.3.1`), install a `.whl` directly from [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases), or run the container image (`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`, which bundles `pkt_core_native`). *(The legacy `0.4.1` listing on PyPI is unmaintained.)*
 
 Requires Python 3.10+ and `pydantic`. No Packet Tracer installation, compiler, or system crypto library is required. Pure-Python Twofish, Serpent, and CAST-256 implementations are built in; if `libgcrypt` or the optional Rust extension (`pkt_core_native`, with prebuilt wheels attached to [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) or buildable from `native/pkt_core_native/`) is installed, they are used automatically for speed.
 

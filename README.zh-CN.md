@@ -26,9 +26,12 @@
 
 ```console
 $ pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git
+
+# 或通过 GitHub Pages PEP 503 索引同时安装与可选 Rust 加速轮子：
+$ pip install --extra-index-url https://aacanadaa.github.io/packet-tracer-pkt-format/simple/ packet-tracer-pkt-format pkt-core-native
 ```
 
-也可以指定发布标签（例如 `@v3.3.0`），直接从 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 安装 `.whl`，或使用容器镜像（`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`）。*（PyPI 上遗留的 `0.4.1` 版本已不再维护。）*
+也可以指定发布标签（例如 `@v3.3.1`），直接从 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 安装 `.whl`，或使用容器镜像（`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`，已内置 `pkt_core_native`）。*（PyPI 上遗留的 `0.4.1` 版本已不再维护。）*
 
 需要 Python 3.10+，运行时仅依赖 `pydantic`，不需要安装 Packet Tracer、编译器或系统加密库。库内自带纯 Python 实现的 Twofish、Serpent 和 CAST-256；如果环境中有 `libgcrypt` 或安装了可选的 Rust 扩展（`pkt_core_native`，可在 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 下载预编译 wheel 或从 `native/pkt_core_native/` 构建），会自动优先使用加速后端。
 
