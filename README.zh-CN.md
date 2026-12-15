@@ -28,7 +28,9 @@
 $ pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git
 
 # 或通过 GitHub Pages PEP 503 索引同时安装与可选 Rust 加速轮子：
-$ pip install --extra-index-url https://aacanadaa.github.io/packet-tracer-pkt-format/simple/ packet-tracer-pkt-format pkt-core-native
+$ pip install "pydantic>=2.0.0"
+$ pip install --no-deps --index-url https://aacanadaa.github.io/packet-tracer-pkt-format/simple/ packet-tracer-pkt-format pkt-core-native
+# 这里特意使用 --index-url 加 --no-deps：这两个包只会从本项目的索引获取，不会去 PyPI 查找（请勿改回 --extra-index-url）。
 ```
 
 也可以指定发布标签（例如 `@v3.3.1`），直接从 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 安装 `.whl`，或使用容器镜像（`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`，已内置 `pkt_core_native`）。*（PyPI 上遗留的 `0.4.1` 版本已不再维护。）*

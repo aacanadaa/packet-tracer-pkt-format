@@ -28,7 +28,9 @@ Packet Tracer をインストールせずに、オフラインで Cisco Packet T
 $ pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git
 
 # または GitHub Pages の PEP 503 インデックスから Rust アクセラレータ同梱でインストール：
-$ pip install --extra-index-url https://aacanadaa.github.io/packet-tracer-pkt-format/simple/ packet-tracer-pkt-format pkt-core-native
+$ pip install "pydantic>=2.0.0"
+$ pip install --no-deps --index-url https://aacanadaa.github.io/packet-tracer-pkt-format/simple/ packet-tracer-pkt-format pkt-core-native
+# --index-url と --no-deps は意図的な指定です。この 2 つのパッケージは PyPI ではなく本プロジェクトのインデックスからのみ取得されます（--extra-index-url に戻さないでください）。
 ```
 
 リリースタグを指定する（例: `@v3.3.1`）、[GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) から `.whl` を直接インストールする、またはコンテナイメージ（`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`、`pkt_core_native` 同梱）を利用することもできます。*（PyPI に残っている旧版の `0.4.1` はメンテナンスされていません。）*

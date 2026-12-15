@@ -28,7 +28,9 @@ This repo documents the Packet Tracer file format (both legacy PT 4.1–5.3.2 an
 $ pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git
 
 # Or install wheel + optional native Rust accelerator via the GitHub Pages PEP 503 index:
-$ pip install --extra-index-url https://aacanadaa.github.io/packet-tracer-pkt-format/simple/ packet-tracer-pkt-format pkt-core-native
+$ pip install "pydantic>=2.0.0"
+$ pip install --no-deps --index-url https://aacanadaa.github.io/packet-tracer-pkt-format/simple/ packet-tracer-pkt-format pkt-core-native
+# --index-url + --no-deps is deliberate: pip fetches these two packages only from our index, never from PyPI (don't switch it to --extra-index-url).
 ```
 
 You can also pin a release tag (e.g. `@v3.3.1`), install a `.whl` directly from [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases), or run the container image (`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`, which bundles `pkt_core_native`). *(The legacy `0.4.1` listing on PyPI is unmaintained.)*

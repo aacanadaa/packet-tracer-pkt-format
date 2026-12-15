@@ -5,7 +5,7 @@
 """lab_api.py -- compatibility shim for :mod:`pkt_core.builder`.
 
 The authoring code used to live here. It now ships inside the package, so that a
-plain ``pip install packet-tracer-pkt-format`` can build labs without a checkout.
+plain install of the package can build labs without a checkout.
 
 This module exists so that the scripts in ``tools/`` and anyone doing
 ``import lab_api`` from a checkout keep working. New code should import from the
