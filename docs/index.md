@@ -14,7 +14,7 @@ and grades it.
 ## Install
 
 ```console
-pip install packet-tracer-pkt-format
+pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git
 ```
 
 Python 3.10+. The only runtime dependency is `pydantic`.
@@ -89,7 +89,7 @@ keys. That is out of scope, and the licence does not grant it.
 ## Links
 
 - Source and issues: <https://github.com/aacanadaa/packet-tracer-pkt-format>
-- Package: <https://pypi.org/project/packet-tracer-pkt-format/>
+- Releases & wheels: <https://github.com/aacanadaa/packet-tracer-pkt-format/releases>
 - Format writeup: [`FORMAT.md`](https://github.com/aacanadaa/packet-tracer-pkt-format/blob/main/FORMAT.md)
 
 Licensed GPL-3.0-or-later.

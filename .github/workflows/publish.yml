@@ -70,12 +70,6 @@ jobs:
           python -m build
           twine check dist/*
 
-      - name: Upload dist artifact for PyPI job
-        uses: actions/upload-artifact@v4
-        with:
-          name: python-dist
-          path: dist/*
-
       - name: Upload assets to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -85,24 +79,6 @@ jobs:
             gh release create "$TAG" --generate-notes
           fi
           gh release upload "$TAG" dist/* --clobber
-
-  pypi:
-    needs: [release-assets]
-    runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/p/packet-tracer-pkt-format
-    permissions:
-      id-token: write
-    steps:
-      - name: Download dist artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: python-dist
-          path: dist
-
-      - name: Publish package distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
 
   native-wheels:
     needs: [release-assets]

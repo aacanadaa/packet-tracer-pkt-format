@@ -8,7 +8,7 @@ This repo documents the Packet Tracer file format (both legacy PT 4.1–5.3.2 an
 
 *Generated from code and opened in Packet Tracer 9.0.1 (IRUMA-AB and Y-AMLT models: 386 and 392 devices, 752 links, 29,073 config lines across 12 tiers).*
 
-[![PyPI](https://img.shields.io/pypi/v/packet-tracer-pkt-format.svg)](https://pypi.org/project/packet-tracer-pkt-format/)
+[![GitHub Release](https://img.shields.io/github/v/release/aacanadaa/packet-tracer-pkt-format.svg)](https://github.com/aacanadaa/packet-tracer-pkt-format/releases/latest)
 [![Docs](https://img.shields.io/badge/docs-aacanadaa.github.io-4c1.svg)](https://aacanadaa.github.io/packet-tracer-pkt-format/)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/suoim)
@@ -25,8 +25,10 @@ This repo documents the Packet Tracer file format (both legacy PT 4.1–5.3.2 an
 ## Install
 
 ```console
-$ pip install packet-tracer-pkt-format
+$ pip install git+https://github.com/aacanadaa/packet-tracer-pkt-format.git
 ```
+
+You can also pin a release tag (e.g. `@v3.3.0`), install a `.whl` directly from [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases), or run the container image (`ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`). *(The legacy `0.4.1` listing on PyPI is unmaintained.)*
 
 Requires Python 3.10+ and `pydantic`. No Packet Tracer installation, compiler, or system crypto library is required. Pure-Python Twofish, Serpent, and CAST-256 implementations are built in; if `libgcrypt` or the optional Rust extension (`pkt_core_native`, with prebuilt wheels attached to [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) or buildable from `native/pkt_core_native/`) is installed, they are used automatically for speed.
 
@@ -148,7 +150,7 @@ $ pkt grade        student.pka --against master.pka --csv grades.csv   # headles
 $ pkt grade        master.pka --rubric                           # list graded rubric items
 ```
 
-From a repo checkout, the standalone `pt9.py` script (which binds `libgcrypt` directly and is not part of the PyPI package) is also available:
+From a repo checkout, the standalone `pt9.py` script (which binds `libgcrypt` directly and is not part of the installed package) is also available:
 
 ```console
 $ python3 pt9.py info   my_lab.pkt
