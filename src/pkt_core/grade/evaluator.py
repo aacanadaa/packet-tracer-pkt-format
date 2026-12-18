@@ -982,9 +982,25 @@ def _slim_xml_for_grading(xml: bytes) -> bytes:
     return xml
 
 
+_XML_PREFIXES: tuple[bytes, ...] = (b"<?xml", b"<PACKETTRACER", b"<!--")
+
+
+def _looks_like_pt_xml(raw: bytes, *, source_name: str = "") -> bool:
+    """Return True if ``raw`` is plaintext Packet Tracer XML rather than an encrypted container.
+
+    Encrypted Twofish-EAX containers have no magic header, so roughly 1 in 256
+    valid ``.pkt``/``.pka`` files starts with byte ``0x3C`` (``b"<"``). Check
+    for a real XML/Packet Tracer prefix (after an optional UTF-8 BOM) or an
+    explicit ``.xml`` filename instead of testing ``startswith(b"<")``.
+    """
+    if source_name.lower().endswith(".xml"):
+        return True
+    stripped = raw.removeprefix(b"\xef\xbb\xbf").lstrip()
+    return stripped.startswith(_XML_PREFIXES)
+
+
 def _load_lab_bytes(raw: bytes, *, source_name: str = "") -> Lab:
-    stripped = raw.lstrip()
-    if stripped.startswith(b"<"):
+    if _looks_like_pt_xml(raw, source_name=source_name):
         xml = raw
     else:
         try:

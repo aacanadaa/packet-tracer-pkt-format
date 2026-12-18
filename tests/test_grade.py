@@ -817,3 +817,56 @@ def test_v340_ipv6_bgp_eigrp_and_continue_on_error(tmp_path: Path) -> None:
     assert reps[1].passed is False
     assert "corrupt.pkt" in reps[1].error or "corrupt.pkt" in reps[1].target
 
+
+def test_load_lab_bytes_ciphertext_starting_with_lt_and_xml_prefixes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from pkt_core.errors import FormatError
+    from pkt_core.grade import evaluator as ev
+
+    sample_xml = (
+        b"<PACKETTRACER5><NETWORK><DEVICES>"
+        b'<DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>R1</NAME>'
+        b"<POWER>true</POWER></ENGINE></DEVICE>"
+        b"</DEVICES><LINKS/></NETWORK></PACKETTRACER5>"
+    )
+
+    # 1. Ciphertext starting with '<' (0x3C) must go through decode_bytes(), not parse_xml_bytes()
+    fake_ct = b"<\x07\xf1\xa5\xe8\x89&\xff\x1aH\x97xF<c\xd0\xbd\xef"
+    assert not ev._looks_like_pt_xml(fake_ct, source_name="student.pkt")
+    decode_calls: list[bytes] = []
+
+    def _fake_decode(raw: bytes) -> SimpleNamespace:
+        decode_calls.append(raw)
+        return SimpleNamespace(xml=sample_xml)
+
+    monkeypatch.setattr(ev, "decode_bytes", _fake_decode)
+    loaded = ev._load_lab_bytes(fake_ct, source_name="student.pkt")
+    assert decode_calls == [fake_ct]
+    assert loaded.devices[0].name == "R1"
+
+    # When decode_bytes() fails on a '<'-prefixed container, error is attributed to source_name
+    def _fail_decode(_raw: bytes) -> SimpleNamespace:
+        raise FormatError("no known format authenticated")
+
+    monkeypatch.setattr(ev, "decode_bytes", _fail_decode)
+    with pytest.raises(FormatError, match="student.pkt"):
+        ev._load_lab_bytes(fake_ct, source_name="student.pkt")
+
+    # 2. Real PT XML variants (direct, <?xml, UTF-8 BOM, leading comment, .xml filename) bypass decode_bytes
+    decode_calls.clear()
+    monkeypatch.setattr(ev, "decode_bytes", _fake_decode)
+    for variant, src in (
+        (sample_xml, "mem"),
+        (b'<?xml version="1.0"?>\n' + sample_xml, "mem"),
+        (b"\xef\xbb\xbf  " + sample_xml, "mem"),
+        (b"<!-- header -->\n" + sample_xml, "mem"),
+        (sample_xml, "lab.xml"),
+    ):
+        assert ev._looks_like_pt_xml(variant, source_name=src)
+        lab = ev._load_lab_bytes(variant, source_name=src)
+        assert lab.devices[0].name == "R1"
+    assert decode_calls == []
+
+
