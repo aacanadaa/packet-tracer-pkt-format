@@ -151,7 +151,7 @@ def analyse(devices: list[lab_api.Device]) -> dict[str, Any]:
                 label_touch.append({"a": d.name, "b": e.name,
                                     "dist": round(dist, 1)})
         if n > 1:
-            nn[i] = best
+            nn[i] = min(nn[i], best)
 
     # devices that never met a partner above are single-device labs; drop them
     nn_sorted = sorted(v for v in nn if v < math.inf)

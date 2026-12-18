@@ -46,6 +46,31 @@ fn f3(data: u32, rotation: u32, mask: u32) -> u32 {
 
 type Quad = [u32; 4];
 
+const fn build_tm_tr() -> ([[u32; 8]; 24], [[u32; 8]; 24]) {
+    let mut cm: u32 = 0x5A82_7999;
+    let mm: u32 = 0x6ED9_EBA1;
+    let mut cr: u32 = 19;
+    let mr: u32 = 17;
+    let mut tm = [[0u32; 8]; 24];
+    let mut tr = [[0u32; 8]; 24];
+    let mut row = 0;
+    while row < 24 {
+        let mut slot = 0;
+        while slot < 8 {
+            tm[row][slot] = cm;
+            cm = cm.wrapping_add(mm);
+            tr[row][slot] = cr;
+            cr = (cr + mr) & 31;
+            slot += 1;
+        }
+        row += 1;
+    }
+    (tm, tr)
+}
+
+/// Precomputed RFC 2612 section 2.4 Tm/Tr key-schedule constants.
+static TM_TR: ([[u32; 8]; 24], [[u32; 8]; 24]) = build_tm_tr();
+
 pub struct Cast256 {
     key_size: usize,
     /// Rotation keys (5 LSB of A, C, E, G after each key octade).
@@ -70,21 +95,7 @@ impl Cast256 {
             words[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
 
-        // Tm/Tr constants (RFC 2612 section 2.4).
-        let mut cm: u32 = 0x5A82_7999;
-        let mm: u32 = 0x6ED9_EBA1;
-        let mut cr: u32 = 19;
-        let mr: u32 = 17;
-        let mut tm = [[0u32; 8]; 24];
-        let mut tr = [[0u32; 8]; 24];
-        for row in 0..24 {
-            for slot in 0..8 {
-                tm[row][slot] = cm;
-                cm = cm.wrapping_add(mm);
-                tr[row][slot] = cr;
-                cr = (cr + mr) & 31;
-            }
-        }
+        let (tm, tr) = &TM_TR;
 
         // Forward octave W(i) (RFC 2612 section 2.2): f1, f2, f3, f1, f2, f3,
         // f1, f2 over (H, G, F, E, D, C, B, A).
@@ -178,7 +189,7 @@ impl Cast256 {
         [a, b, c, d]
     }
 
-    pub fn encrypt_block(&self, block: &[u8]) -> [u8; 16] {
+    pub fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
         let mut state: Quad = [
             u32::from_be_bytes([block[0], block[1], block[2], block[3]]),
             u32::from_be_bytes([block[4], block[5], block[6], block[7]]),
@@ -198,7 +209,7 @@ impl Cast256 {
         out
     }
 
-    pub fn decrypt_block(&self, block: &[u8]) -> [u8; 16] {
+    pub fn decrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
         let mut state: Quad = [
             u32::from_be_bytes([block[0], block[1], block[2], block[3]]),
             u32::from_be_bytes([block[4], block[5], block[6], block[7]]),
@@ -229,8 +240,9 @@ mod tests {
 
     fn enc(key_hex: &str, pt_hex: &str) -> String {
         let cipher = Cast256::new(&hex(key_hex)).unwrap();
+        let pt: [u8; 16] = hex(pt_hex).try_into().unwrap();
         cipher
-            .encrypt_block(&hex(pt_hex))
+            .encrypt_block(&pt)
             .iter()
             .map(|v| format!("{:02x}", v))
             .collect()

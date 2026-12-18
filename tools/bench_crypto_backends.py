@@ -97,10 +97,45 @@ def bench_bulk(name: str, key_len: int, blocks: int, repeat: int) -> float | Non
     return statistics.median(times) * 1e6 / blocks
 
 
+def bench_container(backend: str, payload_bytes: int, repeat: int) -> float | None:
+    """Median milliseconds to auto-decode a synthetic .pkt container on ``backend``."""
+    import os
+    import random
+
+    from pkt_core.codec.container import decode_bytes, encode_bytes
+
+    rng = random.Random(f"bench/container/{payload_bytes}")
+    xml = b"<PACKETTRACER5>" + rng.randbytes(payload_bytes) + b"</PACKETTRACER5>"
+    prev = os.environ.get("PKT_CORE_BACKEND")
+    os.environ["PKT_CORE_BACKEND"] = backend
+    try:
+        blob = encode_bytes(xml, "pkt")
+        times: list[float] = []
+        for _ in range(repeat):
+            start = time.perf_counter()
+            out = decode_bytes(blob)
+            times.append(time.perf_counter() - start)
+        assert out.xml == xml
+        return statistics.median(times) * 1e3
+    except Exception:
+        return None
+    finally:
+        if prev is None:
+            os.environ.pop("PKT_CORE_BACKEND", None)
+        else:
+            os.environ["PKT_CORE_BACKEND"] = prev
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--blocks", type=int, default=8192, help="blocks per timing run")
     parser.add_argument("--repeat", type=int, default=5, help="timing runs per cell (median)")
+    parser.add_argument(
+        "--container-kb",
+        type=int,
+        default=600,
+        help="payload size in KB for end-to-end .pkt decode benchmark (0 to skip)",
+    )
     args = parser.parse_args()
 
     print(f"host backends: {', '.join(available_backends())}")
@@ -121,6 +156,14 @@ def main() -> int:
     print("units: microseconds per 16-byte block (lower is faster)")
     print("bulk: Rust encrypt_blocks() over the whole buffer (per-block cost)")
     print("note: libgcrypt has no CAST-256; '-'' means the backend cannot provide it")
+
+    if args.container_kb > 0:
+        print()
+        print(f"end-to-end decode_bytes() on ~{args.container_kb} KB .pkt (median ms):")
+        for backend in BACKENDS:
+            ms = bench_container(backend, args.container_kb * 1000, min(args.repeat, 3))
+            label = f"{ms:8.2f} ms" if ms is not None else "       -"
+            print(f"  {backend:<8}: {label}")
     return 0
 
 

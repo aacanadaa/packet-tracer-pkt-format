@@ -12,7 +12,7 @@ networks.  Built on the pt9 codec.  Reverse-engineered from PT 9.0.1; see
     a = Activity("template.pka")
     a.set_instructions(["<h3>Task</h3><p>Configure R1…</p>"])
     a.set_password("hunter2")
-    a.set_permissions(locked=True, noguest=True, components="Ip, Routing, Acl")
+    a.set_permissions(locked=True, noguest=True, component_list="Ip, Routing, Acl")
     a.set_networks(initial_xml=open("start.xml","rb").read(), answer_xml=open("done.xml","rb").read())
     a.save("mylab.pka")
 
@@ -21,16 +21,25 @@ documents: [0] working/current, [1] initial network, [2] answer network.
 """
 import os
 import re
+import sys
 from pathlib import Path
 
-from pkt_core.codec.container import decode_bytes, encode
-from pkt_core.xml.nodes import escape_xml_text
+_SRC = Path(__file__).resolve().parent.parent / "src"
+if _SRC.is_dir() and str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+from pkt_core.codec.container import decode_bytes, encode  # noqa: E402
+from pkt_core.xml.nodes import escape_xml_text  # noqa: E402
 
 PKT = re.compile(r"<PACKETTRACER5\b[^>]*>.*?</PACKETTRACER5>", re.S)
 
 
 def _escape_attr(value: str) -> str:
     return escape_xml_text(str(value)).replace('"', "&quot;")
+
+
+def _escape_cdata(text: str) -> str:
+    return str(text).replace("]]>", "]]]]><![CDATA[>")
 
 
 class Activity:
@@ -64,6 +73,8 @@ class Activity:
                 lambda _m: '%s="%s"' % (name, escaped),
                 el,
             )
+        elif el.endswith("/>"):
+            el = el[:-2] + ' %s="%s"/>' % (name, escaped)
         else:
             el = el[:-1] + ' %s="%s">' % (name, escaped)
         self.xml = self.xml[:m.start()] + el + self.xml[m.end():]
@@ -86,7 +97,7 @@ class Activity:
         escaped_title = _escape_attr(title)
         body = "".join(
             '<PAGE translate="true" tabify="%d" title="%s"><![CDATA[%s]]></PAGE>'
-            % (i, escaped_title, html) for i, html in enumerate(pages))
+            % (i, escaped_title, _escape_cdata(html)) for i, html in enumerate(pages))
         new = '<INSTRUCTIONS enable_tab="%s" layout="%d">%s</INSTRUCTIONS>' % (
             "true" if enable_tab else "false", layout, body)
         self.xml = re.sub(

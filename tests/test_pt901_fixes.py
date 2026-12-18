@@ -310,6 +310,7 @@ def test_grade_stops_at_end_dynamic_mode_vlan_svi_and_ios_extractors() -> None:
             "<LINE> no shutdown</LINE>"
             "<LINE>interface Vlan20</LINE>"
             "<LINE> ip address 10.20.20.1 255.255.255.0</LINE>"
+            "<LINE>interface Vlan25</LINE>"
             "<LINE>interface Vlan30</LINE>"
             "<LINE> ip address 10.30.30.1 255.255.255.0</LINE>"
             "<LINE> shutdown</LINE>"
@@ -351,7 +352,8 @@ def test_grade_stops_at_end_dynamic_mode_vlan_svi_and_ios_extractors() -> None:
     assert f["Ports/FastEthernet0/3/Port Mode"] == "1"
     assert f["Ports/Vlan1/Port Up"] == "1"
     assert f["Ports/Vlan10/Port Up"] == "1"
-    assert f["Ports/Vlan20/Port Up"] == "0"
+    assert f["Ports/Vlan20/Port Up"] == "1"
+    assert f["Ports/Vlan25/Port Up"] == "0"
     assert f["Ports/Vlan30/Port Up"] == "0"
 
 

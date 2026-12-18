@@ -35,6 +35,7 @@ from pkt_core.audit import TemplateLeftovers, validate_lab
 from pkt_core.diff import diff_labs
 from pkt_core.export import EXPORTERS, export
 from pkt_core.models import Lab, RunningConfig
+from pkt_core.xml.nodes import unescape_xml_text
 
 __all__ = [
     "main",
@@ -120,7 +121,12 @@ def cmd_unpack(args: argparse.Namespace) -> int:
     ``topology.json``         device/link inventory for tooling
     """
     path: Path = args.file
-    container = _load(path)
+    raw = path.read_bytes()
+    container = decode_bytes(
+        raw,
+        getattr(args, "format", None),
+        verify_tag=not getattr(args, "no_verify", False),
+    )
 
     out_dir: Path = args.output
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -131,7 +137,7 @@ def cmd_unpack(args: argparse.Namespace) -> int:
 
     meta: dict[str, object] = {
         "source_file": path.name,
-        "source_size": path.stat().st_size,
+        "source_size": len(raw),
         "format": container.format_name,
         "cipher": container.spec.cipher,
     }
@@ -214,6 +220,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
     if fmt is None:
         fmt = original.format_name if original is not None else DEFAULT_FORMAT
 
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     encode(args.output, xml, fmt, level=args.level, original=original)
     out_size = args.output.stat().st_size
     print(f"xml   : {len(xml):,} bytes  (root <{detected}>)")
@@ -237,15 +244,22 @@ def cmd_pack(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------
 # pkt diff
 # --------------------------------------------------------------------------
-def _emit_unified(args: argparse.Namespace, xml_a: bytes, xml_b: bytes) -> None:
+def _emit_unified(
+    args: argparse.Namespace,
+    xml_a: bytes,
+    xml_b: bytes,
+    *,
+    fromfile: str | None = None,
+    tofile: str | None = None,
+) -> None:
     text_a = _xml_text(xml_a)
     text_b = _xml_text(xml_b)
     sys.stdout.writelines(
         difflib.unified_diff(
             text_a,
             text_b,
-            fromfile=str(args.file_a),
-            tofile=str(args.file_b),
+            fromfile=fromfile if fromfile is not None else str(args.file_a),
+            tofile=tofile if tofile is not None else str(args.file_b),
             n=args.context,
         )
     )
@@ -258,8 +272,13 @@ def cmd_diff(args: argparse.Namespace) -> int:
     document is not reported as a change. Exit status is 0 when the two are
     semantically identical, 1 when they differ — script-friendly.
     """
+    ignore_layout: bool = bool(getattr(args, "ignore_layout", False))
+    as_json: bool = bool(getattr(args, "json", False))
     activity_pair: str | None = getattr(args, "activity", None)
     if activity_pair is not None:
+        if args.file_b is not None:
+            print("error: cannot combine file_b with --activity", file=sys.stderr)
+            return 2
         container = _load(args.file_a)
         lab = Lab.from_bytes(container.xml)
         if not lab.is_activity:
@@ -274,16 +293,47 @@ def cmd_diff(args: argparse.Namespace) -> int:
         lab_a = slots.get(left_name)
         lab_b = slots.get(right_name)
         if lab_a is None or lab_b is None:
-            print(f"error: embedded network pair {activity_pair!r} not present in {args.file_a}", file=sys.stderr)
+            print(
+                f"error: embedded network pair {activity_pair!r} not present in {args.file_a}",
+                file=sys.stderr,
+            )
             return 2
-        diff = diff_labs(lab_a, lab_b)
+        diff = diff_labs(lab_a, lab_b, ignore_layout=ignore_layout)
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "file": str(args.file_a),
+                        "pair": activity_pair,
+                        "diff": diff.as_dict(),
+                    },
+                    indent=2,
+                )
+            )
+            return 0 if diff.identical else 1
         lines = diff.summary_lines()
         if diff.identical:
             print(f"No semantic differences between {left_name} and {right_name} networks.")
+            if args.unified:
+                _emit_unified(
+                    args,
+                    lab_a.to_xml(),
+                    lab_b.to_xml(),
+                    fromfile=f"{args.file_a} ({left_name})",
+                    tofile=f"{args.file_a} ({right_name})",
+                )
             return 0
         print(f"{len(lines)} semantic difference(s) ({left_name} -> {right_name}):")
         for line in lines:
             print(f"  {line}")
+        if args.unified:
+            _emit_unified(
+                args,
+                lab_a.to_xml(),
+                lab_b.to_xml(),
+                fromfile=f"{args.file_a} ({left_name})",
+                tofile=f"{args.file_a} ({right_name})",
+            )
         return 1
 
     if args.file_b is None:
@@ -293,20 +343,42 @@ def cmd_diff(args: argparse.Namespace) -> int:
     a = _load(args.file_a)
     b = _load(args.file_b)
 
+    same_container = (
+        a.format_name == b.format_name
+        and a.root_tag == b.root_tag
+        and len(a.xml) == len(b.xml)
+    )
+    diff = diff_labs(Lab.from_bytes(a.xml), Lab.from_bytes(b.xml), ignore_layout=ignore_layout)
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "file_a": str(args.file_a),
+                    "file_b": str(args.file_b),
+                    "format_a": a.format_name,
+                    "format_b": b.format_name,
+                    "root_tag_a": a.root_tag,
+                    "root_tag_b": b.root_tag,
+                    "same_container": same_container,
+                    "same_xml": a.xml == b.xml,
+                    "diff": diff.as_dict(),
+                },
+                indent=2,
+            )
+        )
+        return 0 if diff.identical else 1
+
     print(f"{'field':<12} {'A':<28} {'B':<28}")
     print("-" * 70)
-    same_container = True
     for name, va, vb in (
         ("format", a.format_name, b.format_name),
         ("root tag", a.root_tag, b.root_tag),
         ("xml bytes", f"{len(a.xml):,}", f"{len(b.xml):,}"),
     ):
         mark = " " if va == vb else "*"
-        if va != vb:
-            same_container = False
         print(f"{mark}{name:<11} {va:<28} {vb:<28}")
 
-    diff = diff_labs(Lab.from_bytes(a.xml), Lab.from_bytes(b.xml))
     lines = diff.summary_lines()
 
     if diff.identical and same_container and a.xml == b.xml:
@@ -339,6 +411,7 @@ def cmd_export(args: argparse.Namespace) -> int:
     rendered = export(lab, args.format)
 
     if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(rendered, encoding="utf-8")
         print(f"wrote -> {args.output}  ({args.format})")
     else:
@@ -400,41 +473,30 @@ def cmd_grade(args: argparse.Namespace) -> int:
         pass_threshold=args.pass_threshold,
         categories=cats,
         max_workers=args.workers,
+        continue_on_error=bool(getattr(args, "continue_on_error", False)),
     )
 
-    if args.csv is not None:
-        args.csv.parent.mkdir(parents=True, exist_ok=True)
-        with args.csv.open("w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            w.writerow(
-                [
-                    "target",
-                    "mode",
-                    "passed",
-                    "percentage",
-                    "points_earned",
-                    "points_possible",
-                    "items_passed",
-                    "items_total",
-                    "elapsed_ms",
-                ]
-            )
-            for r in reports:
-                w.writerow(
-                    [
-                        r.target,
-                        r.mode,
-                        r.passed,
-                        r.percentage,
-                        r.points_earned,
-                        r.points_possible,
-                        r.items_passed,
-                        len(r.items),
-                        round(r.elapsed_ms, 2),
-                    ]
-                )
-
     if getattr(args, "rubric", False):
+        if args.csv is not None:
+            args.csv.parent.mkdir(parents=True, exist_ok=True)
+            with args.csv.open("w", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow(
+                    ["target", "device", "category", "item", "path", "expected", "points_possible"]
+                )
+                for r in reports:
+                    for it in r.items:
+                        w.writerow(
+                            [
+                                r.target,
+                                it.device,
+                                it.category,
+                                it.item,
+                                it.path,
+                                it.expected,
+                                it.points_possible,
+                            ]
+                        )
         if args.json:
             payload_list = [
                 {
@@ -468,6 +530,40 @@ def cmd_grade(args: argparse.Namespace) -> int:
                 )
         return 0
 
+    if args.csv is not None:
+        args.csv.parent.mkdir(parents=True, exist_ok=True)
+        with args.csv.open("w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(
+                [
+                    "target",
+                    "mode",
+                    "passed",
+                    "percentage",
+                    "points_earned",
+                    "points_possible",
+                    "items_passed",
+                    "items_total",
+                    "elapsed_ms",
+                    "error",
+                ]
+            )
+            for r in reports:
+                w.writerow(
+                    [
+                        r.target,
+                        r.mode,
+                        r.passed,
+                        r.percentage,
+                        r.points_earned,
+                        r.points_possible,
+                        r.items_passed,
+                        len(r.items),
+                        round(r.elapsed_ms, 2),
+                        r.error,
+                    ]
+                )
+
     if args.json:
         if len(reports) == 1:
             print(json.dumps(reports[0].as_dict(), indent=2))
@@ -477,6 +573,7 @@ def cmd_grade(args: argparse.Namespace) -> int:
                     {
                         "total_submissions": len(reports),
                         "passed_submissions": sum(1 for r in reports if r.passed),
+                        "error_submissions": sum(1 for r in reports if r.error),
                         "average_percentage": round(
                             sum(r.percentage for r in reports) / max(len(reports), 1), 2
                         ),
@@ -492,10 +589,12 @@ def cmd_grade(args: argparse.Namespace) -> int:
             print(r.summary(show_passed=args.show_passed))
         if len(reports) > 1:
             n_pass = sum(1 for r in reports if r.passed)
+            n_err = sum(1 for r in reports if r.error)
             avg_pct = sum(r.percentage for r in reports) / len(reports)
             total_ms = sum(r.elapsed_ms for r in reports)
+            err_part = f"  errors={n_err}" if n_err else ""
             print(
-                f"\nbatch: {n_pass}/{len(reports)} passed  "
+                f"\nbatch: {n_pass}/{len(reports)} passed{err_part}  "
                 f"avg={avg_pct:.1f}%  total_item_time={total_ms:.1f} ms"
             )
 
@@ -520,6 +619,7 @@ def cmd_instructions(args: argparse.Namespace) -> int:
         print(f"No instructions found in {args.file}", file=sys.stderr)
         return 1
     if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(rendered + "\n", encoding="utf-8")
         print(f"wrote -> {args.output}  ({len(rendered):,} chars)")
     else:
@@ -530,6 +630,10 @@ def cmd_instructions(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------
 # pkt config
 # --------------------------------------------------------------------------
+def _unescape_config_lines(lines: Sequence[bytes]) -> str:
+    return "\n".join(unescape_xml_text(ln.decode("utf-8", "replace")) for ln in lines)
+
+
 def cmd_config(args: argparse.Namespace) -> int:
     """Dump IOS running or startup configurations from a ``.pkt`` or ``.pka``."""
     container = _load(args.file)
@@ -554,27 +658,35 @@ def cmd_config(args: argparse.Namespace) -> int:
 
     written = 0
     out_dir: Path | None = args.output
-    if out_dir is not None:
-        out_dir.mkdir(parents=True, exist_ok=True)
+    used_cfg_names: set[str] = set()
     for dev in devices:
         lines = dev.startup_config if args.startup else dev.running_config
         if not lines:
             continue
+        rendered = _unescape_config_lines(lines)
         written += 1
         if out_dir is not None:
+            out_dir.mkdir(parents=True, exist_ok=True)
             suffix = "startup" if args.startup else "running"
-            fname = f"{_safe_name(dev.name)}.{suffix}.cfg"
-            (out_dir / fname).write_bytes(b"\n".join(lines) + b"\n")
+            base = _safe_name(dev.name)
+            stem = base
+            idx = 2
+            while stem in used_cfg_names:
+                stem = f"{base}_{idx}"
+                idx += 1
+            used_cfg_names.add(stem)
+            fname = f"{stem}.{suffix}.cfg"
+            (out_dir / fname).write_bytes((rendered + "\n").encode("utf-8"))
         else:
             kind_lbl = "startup-config" if args.startup else "running-config"
             print(f"! === {dev.name} ({dev.model}) [{net_choice} {kind_lbl}] ===")
-            sys.stdout.write(b"\n".join(lines).decode("utf-8", "replace") + "\n\n")
+            sys.stdout.write(rendered + "\n\n")
 
-    if out_dir is not None:
-        print(f"configs -> {out_dir}/  ({written} device configs)")
-    elif written == 0:
+    if written == 0:
         print(f"No {'startup' if args.startup else 'running'} configs found.", file=sys.stderr)
         return 1
+    if out_dir is not None:
+        print(f"configs -> {out_dir}/  ({written} device configs)")
     return 0
 
 
@@ -605,6 +717,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("file", type=Path)
     p.add_argument("-o", "--output", type=Path, required=True, help="output directory")
+    p.add_argument("--no-verify", action="store_true", help="skip AEAD tag check")
+    p.add_argument(
+        "--format", default=None, choices=sorted(FORMATS),
+        help="force a container flavour instead of detecting it",
+    )
     p.add_argument(
         "--configs", action="store_true", default=True,
         help="write per-device IOS running configs (default on)",
@@ -655,6 +772,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["initial:answer", "working:answer", "initial:working"],
         help="compare two embedded networks inside a single .pka activity",
     )
+    p.add_argument(
+        "--ignore-layout",
+        action="store_true",
+        help="ignore logical canvas (x, y) position differences",
+    )
+    p.add_argument("--json", action="store_true", help="print machine-readable JSON diff")
     p.add_argument("-u", "--unified", action="store_true", help="emit a unified XML diff")
     p.add_argument("-C", "--context", type=int, default=3)
     p.set_defaults(func=cmd_diff)
@@ -720,6 +843,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="thread-pool worker count for batch grading",
     )
+    p.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help="record per-file errors as failed reports instead of aborting batch grading",
+    )
     p.add_argument("--rubric", action="store_true", help="list all graded rubric items without failing")
     p.add_argument("--json", action="store_true", help="emit grading report as JSON")
     p.set_defaults(func=cmd_grade)
@@ -754,7 +882,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except PacketTracerError as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

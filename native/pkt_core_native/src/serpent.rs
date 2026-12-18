@@ -258,29 +258,26 @@ impl Serpent {
             ));
         }
 
-        let mut words: Vec<u32> = key
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-            .collect();
-        if words.len() < 8 {
+        let mut prekey = [0u32; 140];
+        let n_words = key.len() / 4;
+        for (slot, chunk) in prekey[..n_words].iter_mut().zip(key.chunks_exact(4)) {
+            *slot = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        if n_words < 8 {
             // Spec padding: one `1` bit followed by zero bits.
-            words.push(0x0000_0001);
-            while words.len() < 8 {
-                words.push(0);
-            }
+            prekey[n_words] = 0x0000_0001;
         }
 
         // Prekey expansion: w[i] = rol11(w[i-8] ^ w[i-5] ^ w[i-3] ^ w[i-1]
         //                               ^ PHI ^ i), i = 0..131.
-        let mut prekey = words;
-        for i in 0..132u32 {
-            let value = prekey[i as usize]
-                ^ prekey[i as usize + 3]
-                ^ prekey[i as usize + 5]
-                ^ prekey[i as usize + 7]
+        for i in 0..132usize {
+            let value = prekey[i]
+                ^ prekey[i + 3]
+                ^ prekey[i + 5]
+                ^ prekey[i + 7]
                 ^ PHI
-                ^ i;
-            prekey.push(value.rotate_left(11));
+                ^ (i as u32);
+            prekey[i + 8] = value.rotate_left(11);
         }
 
         let mut subkeys = [[0u32; 4]; 33];
@@ -307,7 +304,7 @@ impl Serpent {
         self.key_size
     }
 
-    pub fn encrypt_block(&self, block: &[u8]) -> [u8; 16] {
+    pub fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
         let mut state: Words = [
             u32::from_le_bytes([block[0], block[1], block[2], block[3]]),
             u32::from_le_bytes([block[4], block[5], block[6], block[7]]),
@@ -347,8 +344,9 @@ mod tests {
 
     fn enc(key_hex: &str, pt_hex: &str) -> String {
         let cipher = Serpent::new(&hex(key_hex)).unwrap();
+        let pt: [u8; 16] = hex(pt_hex).try_into().unwrap();
         cipher
-            .encrypt_block(&hex(pt_hex))
+            .encrypt_block(&pt)
             .iter()
             .map(|v| format!("{:02X}", v))
             .collect()

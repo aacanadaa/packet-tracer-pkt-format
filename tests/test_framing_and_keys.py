@@ -66,6 +66,39 @@ def test_quncompress_rejects_implausible_length() -> None:
     bad = (0xFFFFFFFF).to_bytes(4, "big") + good[4:]
     with pytest.raises(CompressionError):
         quncompress(bad)
+    # 1 << 31 exceeds Qt QByteArray's INT_MAX ((1 << 31) - 1) guard.
+    boundary = (1 << 31).to_bytes(4, "big") + good[4:]
+    with pytest.raises(CompressionError):
+        quncompress(boundary)
+
+
+def test_quncompress_truncated_huge_declared_length_does_not_oom() -> None:
+    """A 6-byte truncated zlib stream declaring ~2 GiB must not allocate 2 GiB."""
+    import tracemalloc
+
+    payload = ((1 << 31) - 1).to_bytes(4, "big") + b"\x78\x9c"
+    tracemalloc.start()
+    try:
+        with pytest.raises(CompressionError, match="truncated"):
+            quncompress(payload)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 1024 * 1024, f"allocated {peak} bytes for a 6-byte truncated input"
+
+
+def test_quncompress_rejects_exact_plus_one_without_flush() -> None:
+    """Declared length N with N+1 inflated bytes must raise CompressionError."""
+    import zlib
+
+    blob = (10).to_bytes(4, "big") + zlib.compress(b"A" * 11)
+    with pytest.raises(CompressionError, match="exceeds declared length"):
+        quncompress(blob)
+
+
+def test_quncompress_rejects_empty_zlib_body() -> None:
+    with pytest.raises(CompressionError, match="truncated"):
+        quncompress((0).to_bytes(4, "big"))
 
 
 # --------------------------------------------------------------------------

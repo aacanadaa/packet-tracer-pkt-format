@@ -393,12 +393,66 @@ def test_libgcrypt_random_grid(
     for _ in range(200):
         key = rng.randbytes(key_len)
         block = rng.randbytes(BLOCK_SIZE)
-        mine = get_cipher(cipher_name, key).encrypt_block(block)
+        pure_cipher = get_cipher(cipher_name, key, backend="pure")
+        assert type(pure_cipher).__module__.endswith("ciphers_pure")
+        mine = pure_cipher.encrypt_block(block)
         theirs = gc.encrypt_block(gcry_name, key, block)
         assert mine == theirs, (
             f"mismatch for {cipher_name} key={key.hex()} block={block.hex()}: "
             f"{mine.hex()} != {theirs.hex()}"
         )
+
+
+def test_backend_empty_string_and_specific_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Empty backend='' raises ValueError; pinned-backend errors name only that backend."""
+    from pkt_core.crypto import ciphers as ciphers_mod
+    from pkt_core.errors import UnsupportedCipherError
+
+    with pytest.raises(ValueError, match="backend=''"):
+        get_cipher("twofish", b"\x00" * 16, backend="")  # type: ignore[arg-type]
+
+    # Pure backend error for AES should mention pure Python, not libgcrypt/Rust.
+    with pytest.raises(UnsupportedCipherError, match="pure-Python") as exc_pure:
+        get_cipher("aes", b"\x00" * 16, backend="pure")
+    assert "libgcrypt" not in str(exc_pure.value)
+
+    # Disabled Rust backend error should mention pkt_core_native, not libgcrypt.
+    monkeypatch.setenv("PKT_CORE_DISABLE_RUST", "1")
+    ciphers_mod._reset_rust_probe()
+    try:
+        with pytest.raises(UnsupportedCipherError, match="pkt_core_native") as exc_rust:
+            get_cipher("twofish", b"\x00" * 16, backend="rust")
+        assert "libgcrypt" not in str(exc_rust.value)
+    finally:
+        monkeypatch.delenv("PKT_CORE_DISABLE_RUST", raising=False)
+        ciphers_mod._reset_rust_probe()
+
+    # gcrypt backend error on 24-byte Twofish should explain the key-size rejection.
+    if "gcrypt" in ciphers_mod.available_backends():
+        with pytest.raises(UnsupportedCipherError, match="24-byte key"):
+            get_cipher("twofish", b"\x00" * 24, backend="gcrypt")
+        with pytest.raises(UnsupportedCipherError, match="libgcrypt has no 'cast256'"):
+            get_cipher("cast256", b"\x00" * 16, backend="gcrypt")
+
+
+def test_bytes_like_inputs_across_backends() -> None:
+    """bytearray and memoryview keys/blocks work across every available backend."""
+    from pkt_core.crypto import ciphers as ciphers_mod
+
+    key = bytes(range(16))
+    blk = bytes(range(16, 32))
+    expected = get_cipher("twofish", key, backend="pure").encrypt_block(blk)
+    for backend in ciphers_mod.available_backends():
+        c = get_cipher("twofish", bytearray(key), backend=backend)  # type: ignore[arg-type]
+        try:
+            assert c.encrypt_block(bytearray(blk)) == expected
+            assert c.encrypt_block(memoryview(blk)) == expected  # type: ignore[arg-type]
+        finally:
+            close = getattr(c, "close", None)
+            if callable(close):
+                close()
+    with pytest.raises(TypeError, match="bytes-like"):
+        get_cipher("twofish", "not-bytes")  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------

@@ -100,3 +100,17 @@ def test_full_wrapper_roundtrips(data: bytes) -> None:
     """file -> layer A -> layer B -> layer B -> layer A^-1 -> file."""
     wrapped = layer_a_inverse(layer_b(layer_b(layer_a(data))))
     assert wrapped == data
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 15, 16, 255, 256, 257, 511, 512, 513, 4097])
+def test_vectorized_layers_match_closed_form(n: int) -> None:
+    """Period-256 vectorized transforms are byte-identical to the scalar definitions."""
+    data = bytes((i * 37 + 11) & 0xFF for i in range(n))
+    ref_a = bytes(data[n - 1 - i] ^ ((n * (1 - i)) & 0xFF) for i in range(n))
+    ref_a_inv = bytes(
+        data[n - 1 - j] ^ ((n * (1 - (n - 1 - j))) & 0xFF) for j in range(n)
+    )
+    ref_b = bytes(v ^ ((n - i) & 0xFF) for i, v in enumerate(data))
+    assert layer_a(data) == ref_a
+    assert layer_a_inverse(data) == ref_a_inv
+    assert layer_b(data) == ref_b

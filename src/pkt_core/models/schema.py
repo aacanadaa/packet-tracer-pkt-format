@@ -102,7 +102,7 @@ class PortConfig(PktNode):
 
     @property
     def mac_address(self) -> str:
-        return self._text("MAC_ADDRESS")
+        return self._text("MAC_ADDRESS") or self._text("MACADDRESS")
 
     @property
     def port_name(self) -> str:
@@ -122,8 +122,20 @@ class PortConfig(PktNode):
         return self._text("IPV6_ADDRESSES")
 
     @property
+    def ipv6_gateway(self) -> str:
+        return self._text("IPV6_PORT_GATEWAY") or self._text("GATEWAYV6")
+
+    @property
+    def ipv6_dns(self) -> str:
+        return self._text("IPV6_PORT_DNS") or self._text("ND_IPV6_DNS_ADDRESSES")
+
+    @property
+    def ipv6_autoconfig(self) -> bool:
+        return self._bool("IPV6_ADDRESS_AUTOCONFIG")
+
+    @property
     def dhcpv6_enabled(self) -> bool:
-        return self._bool("DHCPV6_ENABLED")
+        return self._bool("DHCPV6_ENABLED") or self._bool("IPV6_PORT_DHCP_ENABLED")
 
 
 class WirelessConfig(PktNode):
@@ -141,41 +153,92 @@ class WirelessConfig(PktNode):
         }
     )
 
+    def _wtext(self, name: str) -> str:
+        """Read ``name`` directly, or from nested ``WIRELESS_COMMON`` / ``CURRENT_PROFILE``."""
+        direct = self._text(name)
+        if direct:
+            return direct
+        holders = []
+        common = self._el.find("WIRELESS_COMMON")
+        if common is not None:
+            holders.append(common)
+        cur = self._el.find("CURRENT_PROFILE")
+        if cur is not None:
+            wp = cur.find("WIRELESS_PROFILE")
+            if wp is not None:
+                holders.append(wp)
+            holders.append(cur)
+        for holder in holders:
+            child = holder.find(name)
+            if child is not None:
+                val = child.text.strip()
+                if val:
+                    return val
+        return ""
+
     @property
     def ssid(self) -> str:
-        return self._text("SSID")
+        return self._wtext("SSID")
 
     @property
     def auth_type(self) -> str:
-        return self._text("AUTHEN_TYPE")
+        return self._wtext("AUTHEN_TYPE")
 
     @property
     def encryption(self) -> str:
-        return self._text("ENCRYPT_TYPE")
+        return self._wtext("ENCRYPT_TYPE")
 
     @property
     def wep_key(self) -> str:
-        return self._text("WEP_KEY")
+        direct = self._wtext("WEP_KEY")
+        if direct:
+            return direct
+        for container in (self._el, self._el.find("WIRELESS_COMMON")):
+            if container is None:
+                continue
+            wep = container.find("WEP_PROCESS")
+            if wep is not None:
+                key_el = wep.find("KEY")
+                if key_el is not None:
+                    val = key_el.text.strip()
+                    if val:
+                        return val
+        return ""
 
     @property
     def network_type(self) -> str:
-        return self._text("NETWORK_TYPE")
+        return self._wtext("NETWORK_TYPE")
 
     @property
     def network_mode(self) -> str:
-        return self._text("NETWORK_MODE")
+        return self._wtext("NETWORK_MODE")
 
     @property
     def radio_band(self) -> str:
-        return self._text("RADIO_BAND")
+        return self._wtext("RADIO_BAND")
 
     @property
     def channel(self) -> str:
-        return self._text("STANDARD_CHANNEL") or self._text("STANDARD_CHANNEL5G")
+        return (
+            self._wtext("STANDARD_CHANNEL")
+            or self._wtext("STANDARD_CHANNEL5G")
+            or self._wtext("CHANNEL")
+        )
 
     @property
     def profile(self) -> str:
-        return self._text("CURRENT_PROFILE") or self._text("WIRELESS_PROFILE")
+        for tag in ("CURRENT_PROFILE", "WIRELESS_PROFILE"):
+            node = self._el.find(tag)
+            if node is None:
+                continue
+            inner = node.find("WIRELESS_PROFILE") or node
+            name_el = inner.find("NAME")
+            if name_el is not None:
+                return name_el.text.strip()
+            val = inner.text.strip()
+            if val:
+                return val
+        return ""
 
 
 class DeviceDetails(PktNode):

@@ -183,6 +183,49 @@ def test_lazy_parse_does_not_build_the_tree_eagerly() -> None:
     assert doc._root is not None
 
 
+def test_deep_tree_dirty_and_text_do_not_overflow_recursion() -> None:
+    depth = 511
+    raw = b"<A>" * depth + b"leaf" + b"</A>" * depth
+    doc = parse_xml_bytes(raw)
+    root = doc.root
+    assert doc.dirty is False
+    assert root.text == "leaf"
+    node = root
+    while node.children and isinstance(node.children[0], XmlElement):
+        node = node.children[0]
+    node.set("k", "v")
+    assert doc.dirty is True
+    assert b'k="v"' in doc.to_bytes()
+
+
+def test_synthesized_element_reports_dirty_and_epilogue_guard() -> None:
+    from pkt_core.xml import XmlDocument, text
+
+    synth = XmlElement(name=b"X")
+    assert synth.dirty is True
+    doc = parse_xml_bytes(b"<R><A/></R>")
+    doc.root.children.append(synth)
+    assert doc.dirty is True
+
+    # Pre-parsed root passed without _end must not slice data[-1:] (b">")
+    raw = b"<PACKETTRACER5><VERSION>9</VERSION></PACKETTRACER5>"
+    parsed = parse_xml_bytes(raw).root
+    sub = XmlDocument(data=raw, root_start=0, _root=parsed)
+    assert sub.epilogue == b""
+    parsed.set("v", "1")
+    assert sub.to_bytes().endswith(b"</PACKETTRACER5>")
+
+    # writer.text() escapes str inputs while keeping bytes verbatim
+    el = element("NAME")
+    el.append(text("A & B <C>"))
+    out = el.to_bytes()
+    assert out == b"<NAME>A &amp; B &lt;C&gt;</NAME>"
+    reparsed = parse_xml_bytes(out).root
+    assert reparsed.text == "A & B <C>"
+    assert list(reparsed.child_elements()) == []
+    assert text(b"raw\x03<keep>").data == b"raw\x03<keep>"
+
+
 # --------------------------------------------------------------------------
 # Real corpus (runs when fetched)
 # --------------------------------------------------------------------------

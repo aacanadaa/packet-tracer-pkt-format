@@ -35,6 +35,7 @@ The Rust extension is optional; `pkt_core` must always work with the pure-Python
 
 | Check | Command |
 | --- | --- |
+| Lint | `ruff check src/pkt_core tests tools hooks` |
 | Type check | `python -m mypy --strict src/pkt_core` |
 | Tests + coverage | `python -m pytest tests/ --cov=pkt_core --cov-report=term-missing` |
 | Pure-Python backend | `PKT_CORE_DISABLE_RUST=1 python -m pytest tests/` |

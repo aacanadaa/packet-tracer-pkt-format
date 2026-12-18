@@ -32,7 +32,7 @@ $ pip install --no-deps --index-url https://aacanadaa.github.io/packet-tracer-pk
 # --index-url 配合 --no-deps 可避免回退到 PyPI 获取这两个包。
 ```
 
-也可以指定发布标签（如 `@v3.3.2`）、直接从 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 下载 `.whl`，或使用容器镜像 `ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`（已内置 `pkt_core_native`）。PyPI 上遗留的 `0.4.1` 版本已不再维护。
+也可以指定发布标签（如 `@v3.4.0`）、直接从 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 下载 `.whl`，或使用容器镜像 `ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`（已内置 `pkt_core_native`）。PyPI 上遗留的 `0.4.1` 版本已不再维护。
 
 需要 Python 3.10+ 和 `pydantic`。库内自带纯 Python 实现的 Twofish、Serpent 和 CAST-256；如果环境安装了 `pkt_core_native` 或 `libgcrypt`，会自动优先启用。
 
@@ -61,7 +61,8 @@ $ pkt grade        master.pka --rubric                            # 列出评分
 解码、读取和逐字节重打包：
 
 ```python
-from pkt_core import Lab, decode, encode_bytes
+from pkt_core import decode, encode_bytes
+from pkt_core.models import Lab
 
 container = decode("my_lab.pkt")
 lab = Lab.from_bytes(container.xml)
@@ -71,7 +72,7 @@ print(len(lab.devices), "devices,", len(lab.links), "links")
 rebuilt = encode_bytes(container.xml, container.format_name, original=container)
 ```
 
-离线构建实验（`Lab` 内置基础种子 XML、146 个设备模板和 78 个模块模板）：
+离线构建实验（`Lab` 内置基础种子 XML、137 个设备模板和 78 个模块模板）：
 
 ```python
 from pkt_core import Lab

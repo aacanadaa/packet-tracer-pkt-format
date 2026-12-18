@@ -688,3 +688,55 @@ def test_pkt_audit_cli_accepts_template_library(tmp_path: Path, capsys: pytest.C
     out = capsys.readouterr().out
     assert rc == 1
     assert "template-leftovers" in out
+
+
+def test_v340_audit_empty_binding_dns_divergence_models_and_leftover_mask(tmp_path: Path) -> None:
+    from pkt_core.audit import NETWORK_DEVICE_MODELS
+
+    # 1. Empty ASSOCIATED_PORT binding is NOT deleted with TemplateLeftovers.empty()
+    xml_srv = b"""<PACKETTRACER5><NETWORK><DEVICES>
+<DEVICE><ENGINE><TYPE model="Server-PT">Server</TYPE><NAME>S1</NAME>
+<DHCP_SERVERS><ASSOCIATED_PORTS><ASSOCIATED_PORT><NAME>FastEthernet0</NAME>
+<DHCP_SERVER><ENABLED>0</ENABLED><POOLS/></DHCP_SERVER>
+</ASSOCIATED_PORT></ASSOCIATED_PORTS></DHCP_SERVERS>
+</ENGINE></DEVICE></DEVICES><LINKS/></NETWORK></PACKETTRACER5>"""
+    rep = sanitize_template_leftovers(Lab.from_bytes(xml_srv), leftovers=TemplateLeftovers.empty())
+    assert rep.total == 0
+
+    # 2. dns-zone-divergence catches same (type, name) with different IPADDRESS
+    xml_dns = b"""<PACKETTRACER5><NETWORK><DEVICES>
+<DEVICE><ENGINE><TYPE model="Server-PT">Server</TYPE><NAME>DNS1</NAME>
+<DNS_SERVER><ENABLED>1</ENABLED><NAMESERVER-DATABASE>
+<RESOURCE-RECORD><TYPE>A-REC</TYPE><NAME>web.local</NAME><IPADDRESS>10.0.0.1</IPADDRESS></RESOURCE-RECORD>
+</NAMESERVER-DATABASE></DNS_SERVER></ENGINE></DEVICE>
+<DEVICE><ENGINE><TYPE model="Server-PT">Server</TYPE><NAME>DNS2</NAME>
+<DNS_SERVER><ENABLED>1</ENABLED><NAMESERVER-DATABASE>
+<RESOURCE-RECORD><TYPE>A-REC</TYPE><NAME>web.local</NAME><IPADDRESS>10.99.99.99</IPADDRESS></RESOURCE-RECORD>
+</NAMESERVER-DATABASE></DNS_SERVER></ENGINE></DEVICE>
+</DEVICES><LINKS/></NETWORK></PACKETTRACER5>"""
+    vrep = validate_lab(Lab.from_bytes(xml_dns))
+    assert "dns-zone-divergence" in vrep.codes()
+
+    # 3. NETWORK_DEVICE_MODELS covers standard bundled IOS/ASA models
+    for expected_model in ("1841", "1941", "2811", "2901", "2950-24", "Router-PT", "Switch-PT", "ISA-3000"):
+        assert expected_model in NETWORK_DEVICE_MODELS
+
+    # 4. Per-item leftover_mask does not misattribute authored records on another model
+    leftovers = TemplateLeftovers.from_templates({"Server-PT": TEMPLATE_DEVICE})
+    doc = _doc(
+        TEMPLATE_DEVICE.replace('translate="true">Server-PT', 'translate="true">srv_tmpl'),
+        _server("other_model", model="Custom-Server", clients=("192.168.10.1",)),
+    )
+    inv = inventory(Lab.from_bytes(doc), leftovers=leftovers)
+    # 2 leftover on Server-PT + 1 authored on Custom-Server
+    assert inv.aaa_clients.raw == 3
+    assert inv.aaa_clients.leftover_instances == 2
+    assert inv.aaa_clients.authored_instances == 1
+
+    # 5. Invalid templates JSON exits cleanly with code 2 via CLI
+    bad_tmpl = tmp_path / "bad_list.json"
+    bad_tmpl.write_text("[1, 2, 3]", encoding="utf-8")
+    pkt_clean = tmp_path / "clean.pkt"
+    pkt_clean.write_bytes(encode_bytes(_doc(_server("ok")), "pkt"))
+    assert cli_main(["audit", str(pkt_clean), "--templates", str(bad_tmpl)]) == 2
+

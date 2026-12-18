@@ -31,7 +31,7 @@ jobs:
           pip install ruff
 
       - name: Lint
-        run: ruff check src/pkt_core tests
+        run: ruff check src/pkt_core tests hooks tools
 
   # The contract: tests pass, types are strict, coverage holds at 90%.
   test:
@@ -129,11 +129,10 @@ jobs:
       - name: Tests
         run: python -m pytest tests/ -p no:cacheprovider
 
-  # The accelerator is verified here, on Linux only, and that is deliberate. It is
-  # optional, and it is not published as a wheel (the crate sets publish = false),
-  # so it is built from source by whoever wants it; a per-platform matrix would
-  # test a build nobody consumes. `abi3-py310` keeps that source build portable,
-  # and native/pkt_core_native/README.md documents the Windows build.
+  # The accelerator is validated on Linux here in CI; release builds in
+  # .github/workflows/publish.yml produce prebuilt `abi3-py310` wheels for Linux
+  # (x86_64, aarch64), macOS (arm64), and Windows (x64) and index them on GitHub
+  # Pages (`publish = false` in Cargo.toml only disables crates.io publishing).
   rust:
     name: rust accelerator
     runs-on: ubuntu-latest

@@ -23,13 +23,15 @@ must be replaced by UUIDs, or Packet Tracer refuses the file with
 import argparse
 import glob
 import os
-import random
 import re
 import sys
 import uuid
 import xml.etree.ElementTree as ET
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in (os.path.join(_REPO, "src"), _REPO):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 from pkt_core.codec.container import decode, decode_bytes, encode  # noqa: E402
 
 

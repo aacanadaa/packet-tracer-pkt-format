@@ -90,6 +90,13 @@ def cmac(
     Returns:
         A 16-byte authentication tag.
     """
+    owner = getattr(encrypt_block, "__self__", None)
+    native_cmac: Callable[[bytes, tuple[bytes, bytes] | None], bytes] | None = (
+        getattr(owner, "cmac", None) if owner is not None else None
+    )
+    if callable(native_cmac):
+        return native_cmac(msg, subkeys)
+
     k1, k2 = subkeys
     n = max(1, (len(msg) + BLOCK_SIZE - 1) // BLOCK_SIZE)
     complete = len(msg) > 0 and len(msg) % BLOCK_SIZE == 0
@@ -122,8 +129,14 @@ def ctr_crypt(encrypt_block: EncryptBlock, nonce: bytes, data: bytes) -> bytes:
     if not data:
         return b""
 
-    counter = int.from_bytes(nonce, "big")
     owner = getattr(encrypt_block, "__self__", None)
+    native_ctr: Callable[[bytes, bytes], bytes] | None = (
+        getattr(owner, "ctr_crypt", None) if owner is not None else None
+    )
+    if callable(native_ctr):
+        return native_ctr(nonce, data)
+
+    counter = int.from_bytes(nonce, "big")
     encrypt_blocks: Callable[[bytes], bytes] | None = (
         getattr(owner, "encrypt_blocks", None) if owner is not None else None
     )
@@ -190,10 +203,6 @@ def _close_cipher(cipher: object) -> None:
         close()
 
 
-def _build_encrypt_block(cipher_name: str, key: bytes) -> EncryptBlock:
-    return _open_cipher(cipher_name, key).encrypt_block
-
-
 def _nonce_of(encrypt_block: EncryptBlock, iv: bytes, subkeys: tuple[bytes, bytes]) -> bytes:
     """``N = CMAC_K(0^128 || IV)`` — Crypto++ EAX's nonce derivation."""
     return cmac(encrypt_block, b"\x00" * BLOCK_SIZE + iv, subkeys)
@@ -225,6 +234,11 @@ def eax_seal(cipher_name: str, key: bytes, iv: bytes, plaintext: bytes) -> bytes
     """
     cipher = _open_cipher(cipher_name, key)
     try:
+        native_seal: Callable[[bytes, bytes], bytes] | None = getattr(
+            cipher, "eax_seal", None
+        )
+        if callable(native_seal):
+            return native_seal(iv, plaintext)
         encrypt_block = cipher.encrypt_block
         subkeys = cmac_subkeys(encrypt_block)
         nonce = _nonce_of(encrypt_block, iv, subkeys)
@@ -259,6 +273,12 @@ def eax_open(cipher_name: str, key: bytes, iv: bytes, data: bytes) -> EaxResult:
         )
     cipher = _open_cipher(cipher_name, key)
     try:
+        native_open: Callable[[bytes, bytes], tuple[bytes, bytes, bytes]] | None = getattr(
+            cipher, "eax_open", None
+        )
+        if callable(native_open):
+            pt, computed, stored = native_open(iv, data)
+            return EaxResult(plaintext=pt, computed_tag=computed, stored_tag=stored)
         encrypt_block = cipher.encrypt_block
         subkeys = cmac_subkeys(encrypt_block)
         body, stored = data[:-BLOCK_SIZE], data[-BLOCK_SIZE:]
@@ -283,11 +303,48 @@ def eax_verify(cipher_name: str, key: bytes, iv: bytes, data: bytes) -> bool:
         )
     cipher = _open_cipher(cipher_name, key)
     try:
+        native_verify: Callable[[bytes, bytes], bool] | None = getattr(
+            cipher, "eax_verify", None
+        )
+        if callable(native_verify):
+            return native_verify(iv, data)
         encrypt_block = cipher.encrypt_block
         subkeys = cmac_subkeys(encrypt_block)
         body, stored = data[:-BLOCK_SIZE], data[-BLOCK_SIZE:]
         nonce = _nonce_of(encrypt_block, iv, subkeys)
         computed = _tag_of(encrypt_block, nonce, body, subkeys)
         return hmac.compare_digest(computed, stored)
+    finally:
+        _close_cipher(cipher)
+
+
+def _eax_try_open(cipher_name: str, key: bytes, iv: bytes, data: bytes) -> bytes | None:
+    """Verify EAX tag and decrypt in one pass; return ``None`` if the tag fails.
+
+    Unlike :func:`eax_open`, skips CTR decryption when the tag mismatches, and
+    unlike :func:`eax_verify` followed by :func:`eax_open`, computes CMAC only
+    once when the tag succeeds.
+    """
+    if len(data) < BLOCK_SIZE:
+        from pkt_core.errors import TruncatedFileError
+
+        raise TruncatedFileError(
+            f"EAX input is {len(data)} bytes; need at least {BLOCK_SIZE} for the tag"
+        )
+    cipher = _open_cipher(cipher_name, key)
+    try:
+        native_try: Callable[[bytes, bytes], bytes | None] | None = getattr(
+            cipher, "eax_open_if_valid", None
+        )
+        if callable(native_try):
+            return native_try(iv, data)
+        encrypt_block = cipher.encrypt_block
+        subkeys = cmac_subkeys(encrypt_block)
+        body, stored = data[:-BLOCK_SIZE], data[-BLOCK_SIZE:]
+        nonce = _nonce_of(encrypt_block, iv, subkeys)
+        computed = _tag_of(encrypt_block, nonce, body, subkeys)
+        if not hmac.compare_digest(computed, stored):
+            return None
+        return ctr_crypt(encrypt_block, nonce, body)
     finally:
         _close_cipher(cipher)

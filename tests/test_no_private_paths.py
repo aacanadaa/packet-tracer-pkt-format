@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import gzip
+import json
 import re
 import shutil
 import subprocess
@@ -34,7 +36,7 @@ PATTERNS: dict[str, re.Pattern[str]] = {
     "personal mount point": re.compile(r"/mnt/old[p]c"),
     "personal user name": re.compile(r"sa[o]ria", re.IGNORECASE),
     "competition material name": re.compile(
-        r"answer[_]key|apex[d]efense|cyber[a]egis|cyber[p]atriot", re.IGNORECASE
+        r"answer[_]key|apex\s*[d]efense|cyber[a]egis|cyber[p]atriot", re.IGNORECASE
     ),
 }
 
@@ -158,3 +160,56 @@ def test_fresh_lab_save_leaks_no_private_paths(tmp_path: Path) -> None:
     out_pruned = tmp_path / "pruned.pkt"
     lab_pruned.save(out_pruned)
     _assert_clean_container_xml("<Lab.save pruned>", decode(out_pruned).xml)
+
+
+def test_device_shapes_has_no_private_paths_or_competition_names() -> None:
+    """Gzipped scoring shapes are skipped by the plain-text scan; scan them explicitly."""
+    path = REPO / "tools" / "device_shapes.json"
+    raw = path.read_bytes()
+    payload = gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw
+    text = payload.decode("utf-8", errors="replace")
+    parsed = json.loads(text)
+    assert isinstance(parsed, dict) and parsed.get("models")
+    hits = _findings("tools/device_shapes.json", text)
+    assert not hits, "\n".join(hits[:25])
+
+
+def test_bundled_device_templates_have_no_private_paths_or_leaked_metadata() -> None:
+    """Decompress every base64+gzip template block in bundled device_templates.json."""
+    path = REPO / "src" / "pkt_core" / "data" / "device_templates.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    hits: list[str] = []
+    for section in ("models", "modules"):
+        entries = data.get(section, {})
+        assert isinstance(entries, dict)
+        for name, encoded in entries.items():
+            raw = base64.b64decode(encoded)
+            xml_bytes = gzip.decompress(raw) if data.get("gz") else raw
+            xml_text = xml_bytes.decode("utf-8", errors="replace")
+            hits += _findings(f"device_templates.json:{section}[{name}]", xml_text)
+            assert "<RECENT_FILES><FILE>" not in xml_text, f"{section}[{name}]: RECENT_FILES"
+            assert "<COMMAND_LOGS><LOG_ENTRY>" not in xml_text, f"{section}[{name}]: COMMAND_LOGS"
+    assert not hits, "\n".join(hits[:25])
+
+
+def test_activity_skeleton_has_no_private_paths_or_stale_state() -> None:
+    """Activity skeleton must pass container hygiene and carry no stale donor state."""
+    path = REPO / "tools" / "activity_skeleton.xml"
+    xml_bytes = path.read_bytes()
+    _assert_clean_container_xml("tools/activity_skeleton.xml", xml_bytes)
+
+    root = ET.fromstring(xml_bytes)
+    act = root.find(".//ACTIVITY")
+    assert act is not None, "activity_skeleton.xml missing <ACTIVITY>"
+    countdown_left = int(act.get("COUNTDOWNLEFT") or "0")
+    assert countdown_left >= 0, f"negative COUNTDOWNLEFT: {countdown_left}"
+    assert (act.get("ELAPSED") or "0") == "0", f"non-zero ELAPSED: {act.get('ELAPSED')!r}"
+
+    for node in root.findall(".//LOCKINGTREE//NODE"):
+        if node.findtext("ID") == "Existing Devices":
+            stale = [child.findtext("ID") for child in node.findall("NODE")]
+            assert not stale, f"stale donor devices in LOCKINGTREE: {stale}"
+            break
+    else:
+        pytest.fail("activity_skeleton.xml missing LOCKINGTREE Existing Devices node")
+

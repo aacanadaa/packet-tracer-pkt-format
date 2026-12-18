@@ -118,21 +118,35 @@ def test_libgcrypt_and_pure_python_agree_on_twofish() -> None:
     key = bytes(range(16))
     block = bytes(range(16, 32))
     try:
-        native = LibgcryptCipher("twofish", key).encrypt_block(block)
+        with LibgcryptCipher("twofish", key) as cipher:
+            native = cipher.encrypt_block(block)
+            bulk = cipher.encrypt_blocks(block * 3)
+            assert bulk == native * 3
+            assert cipher.encrypt_blocks(b"") == b""
+            with pytest.raises(ValueError, match="multiple"):
+                cipher.encrypt_blocks(b"\x00" * 15)
+        with pytest.raises(ValueError, match="closed"):
+            cipher.encrypt_blocks(block)
     except UnsupportedCipherError:
         pytest.skip("libgcrypt not available")
-    pure = get_cipher("twofish", key).encrypt_block(block)
-    assert native == pure
+    pure_cipher = get_cipher("twofish", key, backend="pure")
+    assert type(pure_cipher).__module__.endswith("ciphers_pure")
+    assert native == pure_cipher.encrypt_block(block)
 
 
 def test_libgcrypt_rejects_unknown_cipher() -> None:
     with pytest.raises(UnsupportedCipherError):
         LibgcryptCipher("cast256", b"\x00" * 16)
+    with pytest.raises(UnsupportedCipherError):
+        LibgcryptCipher("aes256", b"\x00" * 32)
+    with pytest.raises(UnsupportedCipherError):
+        LibgcryptCipher("twöfish", b"\x00" * 16)
 
 
 def test_libgcrypt_rejects_bad_key_length() -> None:
     try:
-        LibgcryptCipher("twofish", b"\x00" * 16)
+        with LibgcryptCipher("twofish", b"\x00" * 16):
+            pass
     except UnsupportedCipherError:
         pytest.skip("libgcrypt not available")
     with pytest.raises(ValueError):
@@ -144,8 +158,9 @@ def test_libgcrypt_rejects_short_block() -> None:
         cipher = LibgcryptCipher("twofish", b"\x00" * 16)
     except UnsupportedCipherError:
         pytest.skip("libgcrypt not available")
-    with pytest.raises(ValueError):
-        cipher.encrypt_block(b"\x00" * 15)
+    with cipher:
+        with pytest.raises(ValueError):
+            cipher.encrypt_block(b"\x00" * 15)
 
 
 def test_cipher_availability_helpers() -> None:
@@ -166,5 +181,6 @@ def test_get_cipher_rejects_unknown_and_bad_key() -> None:
 
 def test_cast256_is_reachable_only_via_pure_python() -> None:
     """libgcrypt has no CAST-256 at all, so this proves the pure backend works."""
-    cipher = get_cipher("cast256", b"\x00" * 16)
+    cipher = get_cipher("cast256", b"\x00" * 16, backend="pure")
+    assert type(cipher).__module__.endswith("ciphers_pure")
     assert cipher.encrypt_block(b"\x00" * 16) != b"\x00" * 16

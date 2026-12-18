@@ -124,7 +124,16 @@ class XmlElement:
 
     @property
     def dirty(self) -> bool:
-        return self._dirty or any(c.dirty for c in self.children)
+        if self._dirty or self.raw is None:
+            return True
+        stack: list[XmlNode] = list(self.children)
+        while stack:
+            node = stack.pop()
+            if isinstance(node, XmlElement):
+                if node._dirty or node.raw is None:
+                    return True
+                stack.extend(node.children)
+        return False
 
     # -- convenience (lossy, read-only) -----------------------------------
     @property
@@ -196,7 +205,15 @@ class XmlElement:
     @property
     def text(self) -> str:
         """Concatenated descendant text (lossy UTF-8)."""
-        return "".join(c.text for c in self.children)
+        parts: list[str] = []
+        stack: list[XmlNode] = list(reversed(self.children))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, XmlText):
+                parts.append(node.text)
+            else:
+                stack.extend(reversed(node.children))
+        return "".join(parts)
 
     def append_text(self, data: bytes) -> None:
         self.children.append(XmlText(data=data))
@@ -314,6 +331,8 @@ class XmlDocument:
     def epilogue(self) -> bytes:
         """Bytes after the root element (parses the root if not yet known)."""
         if self._end < 0:
+            if self._root is not None:
+                return b""
             _ = self.root
         return self.data[self._end :]
 

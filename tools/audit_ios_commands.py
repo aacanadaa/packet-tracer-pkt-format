@@ -744,7 +744,6 @@ def extract_artifact_signatures(path: str | os.PathLike[str]) -> ArtifactReport:
                 sigs[norm.key] = sig
             sig.count += 1
             sig.devices.add(name)
-        banner += ex.banner_body_lines
 
     return ArtifactReport(
         path=str(p),

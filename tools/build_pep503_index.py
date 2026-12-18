@@ -38,21 +38,36 @@ def distribution_name_from_asset(filename: str) -> str | None:
     return None
 
 
+_NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+
+
+def _next_link(header_value: str | None) -> str | None:
+    """Return the ``rel="next"`` URL from an HTTP ``Link`` header, if any."""
+    if not header_value:
+        return None
+    m = _NEXT_LINK_RE.search(header_value)
+    return m.group(1) if m else None
+
+
 def fetch_releases(repo: str, token: str | None = None) -> list[dict[str, object]]:
-    """Fetch GitHub Releases JSON for ``owner/repo``."""
-    url = f"https://api.github.com/repos/{repo}/releases?per_page=100"
+    """Fetch all GitHub Releases JSON pages for ``owner/repo``."""
+    url: str | None = f"https://api.github.com/repos/{repo}/releases?per_page=100"
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "pkt-format-pep503-index",
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    if not isinstance(data, list):
-        raise ValueError(f"Unexpected GitHub API response type: {type(data).__name__}")
-    return data
+    releases: list[dict[str, object]] = []
+    while url is not None:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(data, list):
+                raise ValueError(f"Unexpected GitHub API response type: {type(data).__name__}")
+            releases.extend(data)
+            url = _next_link(resp.headers.get("Link"))
+    return releases
 
 
 def build_index(releases: list[dict[str, object]], out_dir: Path) -> dict[str, int]:
@@ -95,11 +110,12 @@ def build_index(releases: list[dict[str, object]], out_dir: Path) -> dict[str, i
 
     counts: dict[str, int] = {}
     for pkg, items in sorted(packages.items()):
+        sorted_items = sorted(items, key=lambda pair: (pair[0], pair[1]))
         pkg_dir = out_dir / pkg
         pkg_dir.mkdir(parents=True, exist_ok=True)
         links = "\n    ".join(
             f'<a href="{escape(url)}" data-requires-python="&gt;=3.10">{escape(name)}</a><br>'
-            for name, url in items
+            for name, url in sorted_items
         )
         (pkg_dir / "index.html").write_text(
             "<!DOCTYPE html>\n"
@@ -112,7 +128,7 @@ def build_index(releases: list[dict[str, object]], out_dir: Path) -> dict[str, i
             "</html>\n",
             encoding="utf-8",
         )
-        counts[pkg] = len(items)
+        counts[pkg] = len(sorted_items)
     return counts
 
 

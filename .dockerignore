@@ -5,3 +5,8 @@
 !src/
 !native/
 !native/pkt_core_native/
+native/pkt_core_native/target/
+native/pkt_core_native/dist/
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/

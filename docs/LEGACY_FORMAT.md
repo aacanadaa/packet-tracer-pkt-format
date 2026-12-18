@@ -10,8 +10,9 @@ Companion artefacts:
 modern format: [`FORMAT.md`](https://github.com/aacanadaa/packet-tracer-pkt-format/blob/main/FORMAT.md) ·
 modern codec: [`pt9.py`](https://github.com/aacanadaa/packet-tracer-pkt-format/blob/main/pt9.py)
 
-Covered here: the 193 real sample files in
-[`corpus/internet/`](../corpus/internet/) whose `decode_status` in
+Covered here: the 193 real sample files in `corpus/internet/`
+(reproduced locally with [`corpus/fetch_corpus.py`](../corpus/fetch_corpus.py))
+whose `decode_status` in
 [`corpus/CORPUS_INDEX.tsv`](../corpus/CORPUS_INDEX.tsv) is **not** `OK` — i.e. every
 file that `pt9.py` rejects with `EAX tag mismatch`. (A 194th non-`OK` row,
 `bbent-cis202__AllPkaFiles.zip`, is a provenance ZIP archive, not a container; it

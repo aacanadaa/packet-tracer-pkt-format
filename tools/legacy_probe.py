@@ -41,11 +41,14 @@ import argparse
 import re
 import struct
 import sys
-import xml.etree.ElementTree as ET
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Sequence
+
+_SRC = Path(__file__).resolve().parent.parent / "src"
+if _SRC.is_dir() and str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
 
 __all__ = [
     "LegacyFormatError",
@@ -557,7 +560,7 @@ def _cmd_encode(args: argparse.Namespace) -> int:
 def _cmd_info(args: argparse.Namespace) -> int:
     doc = decode(args.file)
     print(f"file         : {args.file}")
-    print(f"container    : legacy (pre-5.3.3, no AEAD)")
+    print("container    : legacy (pre-5.3.3, no AEAD)")
     print(f"root tag     : {doc.root_tag}")
     print(f"<VERSION>    : {doc.version}")
     print(f"xml bytes    : {len(doc.xml)}")
@@ -633,7 +636,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         v = doc.version or "?"
         versions[v] = versions.get(v, 0) + 1
 
-    print(f"roundtrip_ok / {len(legacy)}")
+    print(f"roundtrip_ok : {ok} / {len(legacy)}")
     print("root tags:")
     for k in sorted(roots):
         print(f"  {k:24s} {roots[k]}")

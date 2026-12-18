@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import ClassVar, Literal, TypeAlias
 
 from pkt_core.models.base import PktNode
@@ -15,6 +16,25 @@ from pkt_core.models.services import DeviceServices
 from pkt_core.xml.nodes import XmlElement, XmlText, escape_xml_text
 
 __all__ = ["Port", "Module", "Workspace", "Device", "Cable", "Link", "PowerState"]
+
+_PORT_IP_MARKERS: tuple[str, ...] = (
+    "IP",
+    "IP_ADDRESS",
+    "PORT_DHCP_ENABLE",
+    "DHCP_ENABLED",
+    "IPV6_ENABLED",
+    "IPV6_PORT_DHCP_ENABLED",
+    "DHCPV6_ENABLED",
+    "IPV6_ADDRESSES",
+)
+_CONFIG_BLOCK_MARKERS: tuple[str, ...] = (
+    *_PORT_IP_MARKERS,
+    "SUBNET",
+    "SUBNET_MASK",
+    "GATEWAY",
+    "DEFAULT_GATEWAY",
+    "PORT_GATEWAY",
+)
 
 
 PowerState: TypeAlias = Literal["true", "false", "absent"]
@@ -304,6 +324,79 @@ class Device(PktNode):
         node._dirty = True
         self._el._dirty = True
 
+    def set_power(self, on: bool) -> None:
+        """Set device-level power (``<ENGINE><POWER>``) losslessly."""
+        engine = self._engine()
+        node = engine.find("POWER")
+        if node is None:
+            node = XmlElement(name=b"POWER")
+            anchor = engine.find("NAME")
+            if anchor is not None:
+                idx = engine.children.index(anchor) + 1
+                engine.children.insert(idx, node)
+            else:
+                engine.append(node)
+        node.children = [XmlText(data=b"true" if on else b"false")]
+        node._dirty = True
+        engine._dirty = True
+        self._el._dirty = True
+
+    def set_description(self, value: str) -> None:
+        """Set device description (``<ENGINE><DESCRIPTION>``) losslessly."""
+        engine = self._engine()
+        node = engine.find("DESCRIPTION")
+        if node is None:
+            node = XmlElement(name=b"DESCRIPTION")
+            engine.append(node)
+        node.children = [XmlText(data=escape_xml_text(value).encode("utf-8"))]
+        node._dirty = True
+        engine._dirty = True
+        self._el._dirty = True
+
+    def set_gateway(self, value: str) -> None:
+        """Set end-device default gateway (``<ENGINE><GATEWAY>``) losslessly."""
+        engine = self._engine()
+        node = engine.find("GATEWAY")
+        if node is None:
+            node = XmlElement(name=b"GATEWAY")
+            engine.append(node)
+        node.children = [XmlText(data=escape_xml_text(value).encode("utf-8"))]
+        node._dirty = True
+        engine._dirty = True
+        self._el._dirty = True
+
+    def _set_ios_config_lines(self, section: str, lines: Sequence[str | bytes]) -> None:
+        engine = self._engine()
+        cfg = engine.find(section)
+        if cfg is None:
+            cfg = XmlElement(name=section.encode("utf-8"))
+            engine.append(cfg)
+        new_children: list[XmlElement | XmlText] = []
+        for line in lines:
+            line_el = XmlElement(name=b"LINE", _dirty=True)
+            raw = line if isinstance(line, bytes) else escape_xml_text(line).encode("utf-8")
+            line_el.children = [XmlText(data=raw)]
+            new_children.append(line_el)
+        cfg.children = new_children
+        cfg._dirty = True
+        engine._dirty = True
+        self._el._dirty = True
+
+    def set_running_config(self, lines: Sequence[str | bytes]) -> None:
+        """Replace ``<ENGINE><RUNNINGCONFIG>`` lines losslessly.
+
+        ``str`` entries are XML-escaped; ``bytes`` entries are written verbatim
+        so raw IOS banner control bytes (such as ``\\x03``) are preserved.
+        """
+        self._set_ios_config_lines("RUNNINGCONFIG", lines)
+
+    def set_startup_config(self, lines: Sequence[str | bytes]) -> None:
+        """Replace ``<ENGINE><STARTUPCONFIG>`` lines losslessly.
+
+        ``str`` entries are XML-escaped; ``bytes`` entries are written verbatim.
+        """
+        self._set_ios_config_lines("STARTUPCONFIG", lines)
+
     @property
     def power_state(self) -> PowerState:
         """The raw ``<ENGINE><POWER>`` state: ``"true"``, ``"false"`` or ``"absent"``.
@@ -345,12 +438,18 @@ class Device(PktNode):
 
     @property
     def gateway(self) -> str:
-        """End-device default gateway (``<ENGINE><GATEWAY>`` or first port's gateway)."""
+        """End-device default gateway (``<ENGINE><GATEWAY>`` or first port's gateway).
+
+        When ``<ENGINE><GATEWAY>`` is present it is authoritative (an explicit
+        empty or ``0.0.0.0`` gateway does not fall back to a stale
+        ``<PORT><PORT_GATEWAY>``).
+        """
         engine = self.engine
         if engine is not None:
             gw_node = engine.find("GATEWAY")
-            if gw_node is not None and gw_node.text.strip():
-                return gw_node.text.strip()
+            if gw_node is not None:
+                val = gw_node.text.strip()
+                return "" if val == "0.0.0.0" else val
         for pc in self.port_configs:
             if pc.gateway and pc.gateway != "0.0.0.0":
                 return pc.gateway
@@ -375,7 +474,10 @@ class Device(PktNode):
             return []
         out: list[bytes] = []
         for line in cfg.find_all("LINE"):
-            parts = [c.data for c in line.children if hasattr(c, "data")]
+            parts = [
+                c.data if isinstance(c, XmlText) else c.to_bytes()
+                for c in line.children
+            ]
             out.append(b"".join(parts))
         return out
 
@@ -431,10 +533,14 @@ class Device(PktNode):
             return []
         out: list[PortConfig] = []
         for node in engine.iter_elements():
-            if node.tag in ("PORT_CONFIG", "IP_CONFIG", "SETTINGS", "CONFIG"):
+            if node.tag in ("PORT_CONFIG", "IP_CONFIG"):
                 out.append(PortConfig.from_element(node))
-            elif node.tag == "PORT" and (
-                node.find("IP") is not None or node.find("IP_ADDRESS") is not None
+            elif node.tag in ("SETTINGS", "CONFIG") and any(
+                node.find(tag) is not None for tag in _CONFIG_BLOCK_MARKERS
+            ):
+                out.append(PortConfig.from_element(node))
+            elif node.tag == "PORT" and any(
+                node.find(tag) is not None for tag in _PORT_IP_MARKERS
             ):
                 out.append(PortConfig.from_element(node))
         return out
@@ -456,9 +562,17 @@ class Device(PktNode):
         if engine is None:
             return []
         out: list[FileEntry] = []
-        for node in engine.iter_elements():
-            if node.tag in ("FILE", "FILE_DATA_ENTRY", "PORT_DATA_ENTRY"):
+        stack: list[tuple[XmlElement, str]] = [
+            (child, engine.tag) for child in reversed(list(engine.child_elements()))
+        ]
+        while stack:
+            node, parent_tag = stack.pop()
+            if node.tag == "FILE_DATA_ENTRY" or (
+                node.tag == "FILE" and parent_tag != "FILE"
+            ):
                 out.append(FileEntry.from_element(node))
+            for child in reversed(list(node.child_elements())):
+                stack.append((child, node.tag))
         return out
 
     @property

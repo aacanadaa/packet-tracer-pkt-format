@@ -33,7 +33,10 @@ import sys
 import uuid
 import xml.etree.ElementTree as ET
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in (os.path.join(_REPO, "src"), _REPO):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 from pkt_core.codec.container import decode, decode_bytes, encode  # noqa: E402
 
 
@@ -75,7 +78,8 @@ class Builder:
 
     def device(self, model, name, x, y):
         s = self.blocks[model].decode("utf-8", "replace")
-        i = self.n; self.n += 1
+        i = self.n
+        self.n += 1
         esc_name = (str(name).replace("&", "&amp;").replace("<", "&lt;")
                     .replace(">", "&gt;").replace('"', "&quot;"))
         s = re.sub(r"save-ref-id:\d+", lambda m: "save-ref-id:%d" % (9_400_000_000_000_000_000 + i), s)
@@ -182,8 +186,10 @@ def main():
         "ip route 192.168.1.0 255.255.255.0 10.0.0.1", "!", "end"]
     swcfg = header("SW") + ["interface Vlan1", " no shutdown", "!", "end"]
 
-    b.run_config(r1e, r1cfg); b.run_config(r2e, r2cfg)
-    b.run_config(sw1e, swcfg); b.run_config(sw2e, swcfg)
+    b.run_config(r1e, r1cfg)
+    b.run_config(r2e, r2cfg)
+    b.run_config(sw1e, swcfg)
+    b.run_config(sw2e, swcfg)
     b.pc_ip(pc1e, "192.168.1.10", "255.255.255.0", "192.168.1.1")
     b.pc_ip(pc2e, "192.168.2.10", "255.255.255.0", "192.168.2.1")
 

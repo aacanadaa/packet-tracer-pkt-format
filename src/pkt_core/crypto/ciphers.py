@@ -42,6 +42,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import os
+import threading
 from typing import TYPE_CHECKING, Callable, Final, Literal, Protocol, runtime_checkable
 
 from pkt_core.errors import UnsupportedCipherError
@@ -97,6 +98,15 @@ _GCRY_NAMES: Final[tuple[str, ...]] = (
     "serpent256",
     "aes",
 )
+
+
+def _as_bytes(buf: object, label: str) -> bytes:
+    """Coerce ``bytes``/``bytearray``/``memoryview`` to ``bytes`` for FFI callers."""
+    if isinstance(buf, bytes):
+        return buf
+    if isinstance(buf, (bytearray, memoryview)):
+        return bytes(buf)
+    raise TypeError(f"{label} must be bytes-like, got {type(buf).__name__}")
 
 
 @runtime_checkable
@@ -181,7 +191,11 @@ class _Libgcrypt:
 
     def algo_id(self, name: str) -> int:
         """Resolve a cipher name to this build's identifier (never hard-coded)."""
-        return int(self._lib.gcry_cipher_map_name(name.encode("ascii")))
+        try:
+            encoded = name.encode("ascii")
+        except UnicodeEncodeError:
+            return 0
+        return int(self._lib.gcry_cipher_map_name(encoded))
 
     def has(self, name: str) -> bool:
         return self.algo_id(name) != 0
@@ -218,21 +232,29 @@ class _Libgcrypt:
         return out.raw
 
 
+_LIB_LOCK: Final[threading.Lock] = threading.Lock()
 _LIB_PROBED: bool = False
 _LIB: _Libgcrypt | None = None
 
 
-def _libgcrypt() -> _Libgcrypt | None:
+def _probe_libgcrypt() -> _Libgcrypt | None:
     global _LIB_PROBED, _LIB
+    with _LIB_LOCK:
+        if _LIB_PROBED:
+            return _LIB
+        try:
+            lib: _Libgcrypt | None = _Libgcrypt()
+        except UnsupportedCipherError:
+            lib = None
+        _LIB = lib
+        _LIB_PROBED = True
+        return lib
+
+
+def _libgcrypt() -> _Libgcrypt | None:
     if _LIB_PROBED:
         return _LIB
-    try:
-        lib: _Libgcrypt | None = _Libgcrypt()
-    except UnsupportedCipherError:
-        lib = None
-    _LIB = lib
-    _LIB_PROBED = True
-    return lib
+    return _probe_libgcrypt()
 
 
 class LibgcryptCipher:
@@ -245,16 +267,19 @@ class LibgcryptCipher:
     def __init__(self, name: str, key: bytes) -> None:
         self._handle: ctypes.c_void_p | None = None
         self._lib: _Libgcrypt | None = None
+        if name not in _GCRY_NAMES:
+            raise UnsupportedCipherError(f"{name!r} is not available in libgcrypt")
         lib = _libgcrypt()
         if lib is None or not lib.has(name):
             raise UnsupportedCipherError(f"{name!r} is not available in libgcrypt")
-        if len(key) not in CIPHER_KEY_SIZES.get(name, ()):
-            raise ValueError(f"{name} does not accept a {len(key)}-byte key")
+        key_bytes = _as_bytes(key, "key")
+        if len(key_bytes) not in CIPHER_KEY_SIZES.get(name, ()):
+            raise ValueError(f"{name} does not accept a {len(key_bytes)}-byte key")
         self._name = name
-        self.key_size = len(key)
+        self.key_size = len(key_bytes)
         handle = lib.open(name)
         try:
-            lib.setkey(handle, key)
+            lib.setkey(handle, key_bytes)
         except Exception:
             lib.close(handle)
             raise
@@ -269,6 +294,12 @@ class LibgcryptCipher:
             self._handle = None
             lib.close(handle)
 
+    def __enter__(self) -> LibgcryptCipher:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
     def __del__(self) -> None:
         try:
             self.close()
@@ -276,20 +307,22 @@ class LibgcryptCipher:
             pass
 
     def encrypt_block(self, block: bytes) -> bytes:
-        if len(block) != BLOCK_SIZE:
-            raise ValueError(f"block must be {BLOCK_SIZE} bytes, got {len(block)}")
+        block_bytes = _as_bytes(block, "block")
+        if len(block_bytes) != BLOCK_SIZE:
+            raise ValueError(f"block must be {BLOCK_SIZE} bytes, got {len(block_bytes)}")
         if self._handle is None or self._lib is None:
             raise ValueError("cipher handle is closed")
-        return self._lib.encrypt(self._handle, block)
+        return self._lib.encrypt(self._handle, block_bytes)
 
     def encrypt_blocks(self, data: bytes) -> bytes:
-        if len(data) % BLOCK_SIZE != 0:
+        data_bytes = _as_bytes(data, "data")
+        if len(data_bytes) % BLOCK_SIZE != 0:
             raise ValueError(
-                f"input length must be a multiple of {BLOCK_SIZE} bytes, got {len(data)}"
+                f"input length must be a multiple of {BLOCK_SIZE} bytes, got {len(data_bytes)}"
             )
         if self._handle is None or self._lib is None:
             raise ValueError("cipher handle is closed")
-        return self._lib.encrypt_blocks(self._handle, data)
+        return self._lib.encrypt_blocks(self._handle, data_bytes)
 
 
 # --------------------------------------------------------------------------
@@ -399,8 +432,9 @@ def _rust_cipher(name: str, key: bytes) -> BlockCipher | None:
     cipher_cls = _rust_cipher_class()
     if cipher_cls is None:
         return None
+    key_bytes = _as_bytes(key, "key")
     try:
-        cipher: BlockCipher = cipher_cls(name, key)
+        cipher: BlockCipher = cipher_cls(name, key_bytes)
     except (ValueError, TypeError):  # pragma: no cover - validated by caller
         return None
     return cipher
@@ -452,7 +486,7 @@ def _resolve_backend(backend: str | None = None) -> str:
     Raises:
         ValueError: naming the unrecognised value and where it came from.
     """
-    if backend:
+    if backend is not None:
         source, value = "backend", backend
     else:
         source, value = "PKT_CORE_BACKEND", os.environ.get("PKT_CORE_BACKEND", "")
@@ -492,8 +526,9 @@ def get_cipher(
     """
     if name not in CIPHER_KEY_SIZES:
         raise UnsupportedCipherError(f"unknown cipher {name!r}")
-    if len(key) not in CIPHER_KEY_SIZES[name]:
-        raise ValueError(f"{name} does not accept a {len(key)}-byte key")
+    key_bytes = _as_bytes(key, "key")
+    if len(key_bytes) not in CIPHER_KEY_SIZES[name]:
+        raise ValueError(f"{name} does not accept a {len(key_bytes)}-byte key")
 
     choice = _resolve_backend(backend)
 
@@ -510,16 +545,32 @@ def get_cipher(
         candidates = [_pure_cipher]
 
     for make in candidates:
-        impl = make(name, key)
+        impl = make(name, key_bytes)
         if impl is not None:
             return impl
 
+    if choice == "rust":
+        if not rust_available():
+            detail = "the Rust accelerator (pkt_core_native) is not installed or is disabled"
+        else:
+            detail = f"the Rust accelerator does not implement {name!r}"
+    elif choice == "gcrypt":
+        if _libgcrypt() is None:
+            detail = "libgcrypt is not available on this host"
+        elif name not in _GCRY_NAMES:
+            detail = f"libgcrypt has no {name!r}"
+        else:
+            detail = f"libgcrypt does not support {name!r} with a {len(key_bytes)}-byte key"
+    elif choice == "pure":
+        detail = f"no pure-Python implementation is registered for {name!r}"
+    else:
+        detail = (
+            f"libgcrypt has no {name!r} (or rejected the {len(key_bytes)}-byte key), "
+            "the Rust accelerator does not cover it or is not installed, "
+            "and no pure-Python implementation is registered"
+        )
     wanted = f"backend {choice!r} cannot provide" if choice != "auto" else "no backend can provide"
-    raise UnsupportedCipherError(
-        f"{wanted} cipher {name!r}: libgcrypt has no {name!r}, the Rust "
-        "accelerator does not cover it or is not installed, and no pure-Python "
-        "implementation is registered"
-    )
+    raise UnsupportedCipherError(f"{wanted} cipher {name!r}: {detail}")
 
 
 def encrypt_block(name: str, key: bytes, block: bytes) -> bytes:

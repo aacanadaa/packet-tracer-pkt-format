@@ -8,7 +8,7 @@ source.
 
 from __future__ import annotations
 
-from pkt_core.xml.nodes import XmlDocument, XmlElement, XmlText
+from pkt_core.xml.nodes import XmlDocument, XmlElement, XmlText, escape_xml_text
 
 __all__ = ["write_xml", "element", "text"]
 
@@ -35,6 +35,6 @@ def element(name: str, **attrs: str) -> XmlElement:
 
 
 def text(data: str | bytes) -> XmlText:
-    """Build a text node from a string (encoded UTF-8) or raw bytes."""
-    raw = data.encode("utf-8") if isinstance(data, str) else data
+    """Build a text node from text (XML-escaped UTF-8) or raw bytes (verbatim)."""
+    raw = escape_xml_text(data).encode("utf-8") if isinstance(data, str) else data
     return XmlText(data=raw)

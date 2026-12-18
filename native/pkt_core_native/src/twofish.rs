@@ -211,17 +211,11 @@ impl Twofish {
         self.key_size
     }
 
-    pub fn encrypt_block(&self, block: &[u8]) -> [u8; 16] {
-        let mut words = [0u32; 4];
-        for (i, word) in words.iter_mut().enumerate() {
-            *word = u32::from_le_bytes([
-                block[4 * i],
-                block[4 * i + 1],
-                block[4 * i + 2],
-                block[4 * i + 3],
-            ]);
-        }
-        let [mut a, mut b, mut c, mut d] = words;
+    pub fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
+        let mut a = u32::from_le_bytes([block[0], block[1], block[2], block[3]]);
+        let mut b = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+        let mut c = u32::from_le_bytes([block[8], block[9], block[10], block[11]]);
+        let mut d = u32::from_le_bytes([block[12], block[13], block[14], block[15]]);
         let sb = &self.sb;
         let rk = &self.rk;
 
@@ -301,7 +295,8 @@ mod tests {
 
     fn enc(key_hex: &str, pt_hex: &str) -> String {
         let cipher = Twofish::new(&hex(key_hex)).unwrap();
-        hex_encode(&cipher.encrypt_block(&hex(pt_hex)))
+        let pt: [u8; 16] = hex(pt_hex).try_into().unwrap();
+        hex_encode(&cipher.encrypt_block(&pt))
     }
 
     fn hex(s: &str) -> Vec<u8> {
