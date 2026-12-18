@@ -21,8 +21,8 @@ LENGTH_PREFIX_SIZE: Final[int] = 4
 
 _HEADER: Final[struct.Struct] = struct.Struct(">I")
 
-# Qt refuses to allocate absurd buffers from a corrupt prefix; mirror that guard.
-_MAX_PLAUSIBLE: Final[int] = 1 << 31
+# Qt refuses to allocate absurd buffers from a corrupt prefix; mirror QByteArray's INT_MAX guard.
+_MAX_PLAUSIBLE: Final[int] = (1 << 31) - 1
 
 
 def quncompress(payload: bytes) -> bytes:
@@ -53,15 +53,12 @@ def quncompress(payload: bytes) -> bytes:
         data = decompressor.decompress(
             payload[LENGTH_PREFIX_SIZE:], expected + 1
         )
-        if decompressor.unconsumed_tail:
+        if decompressor.unconsumed_tail or len(data) > expected:
             raise CompressionError(
                 f"qCompress payload exceeds declared length ({expected})"
             )
         if not decompressor.eof:
-            remaining = max(1, expected + 1 - len(data))
-            data += decompressor.flush(remaining)
-            if not decompressor.eof:
-                raise CompressionError("zlib stream is truncated")
+            raise CompressionError("zlib stream is truncated")
         if decompressor.unused_data:
             raise CompressionError(
                 f"zlib stream has {len(decompressor.unused_data)} trailing byte(s)"

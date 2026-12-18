@@ -563,7 +563,310 @@ def test_missing_subinterface_is_not_credited_from_another_interface() -> None:
     report = grade_lab(student, against=solution)
     prefix = "R1/Ports/GigabitEthernet0/1.10/"
     subif = {it.path[len(prefix):]: it for it in report.items if it.path.startswith(prefix)}
-    assert set(subif) == {"IP Address", "Subnet Mask", "Port Up"}
+    assert set(subif) == {"IP Address", "Subnet Mask", "Port Up", "Encapsulation Dot1Q"}
     for leaf, item in subif.items():
         assert not item.passed, f"{leaf!r} credited for an interface the student never made"
         assert item.actual == "", f"{leaf!r} shows another interface's value"
+
+
+# --------------------------------------------------------------------------- #
+# v3.4.0 grader fixes & protocol coverage
+# --------------------------------------------------------------------------- #
+def test_v340_static_routes_svis_vlans_vtp_and_unescaping() -> None:
+    from pkt_core.grade.extractors import _canonical_port_name
+
+    # Canonical port naming: digit boundary, case-insensitive, multi-slot
+    assert _canonical_port_name("Gi1/0/1") == "GigabitEthernet1/0/1"
+    assert _canonical_port_name("gi0/0") == "GigabitEthernet0/0"
+    assert _canonical_port_name("Se2/0") == "Serial2/0"
+    assert _canonical_port_name("Loop0") == "Loopback0"
+    assert _canonical_port_name("Vla10") == "Vlan10"
+    assert _canonical_port_name("Te1/1/1") == "TenGigabitEthernet1/1/1"
+
+    xml = b"""<PACKETTRACER5><NETWORK><DEVICES>
+<DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>R1</NAME><POWER>true</POWER>
+<RUNNINGCONFIG>
+<LINE>hostname R1</LINE>
+<LINE>interface GigabitEthernet0/0</LINE>
+<LINE> description Uplink R&amp;D &lt;Core&gt;</LINE>
+<LINE> ip address 192.168.1.1 255.255.255.0</LINE>
+<LINE> ip address 192.168.2.1 255.255.255.0 secondary</LINE>
+<LINE> ip ospf 1 area 0</LINE>
+<LINE>router ospf 1</LINE>
+<LINE> default-information originate always</LINE>
+<LINE>ip route 0.0.0.0 0.0.0.0 Serial0/0/0</LINE>
+<LINE>ip route 10.1.0.0 255.255.0.0 Gi0/0 10.0.0.2 50</LINE>
+<LINE>end</LINE>
+</RUNNINGCONFIG></ENGINE></DEVICE>
+<DEVICE><ENGINE><TYPE model="2960-24TT">Switch</TYPE><NAME>SW1</NAME><POWER>true</POWER>
+<VLANS><VLAN number="1" name="default"/><VLAN number="10" name="R&amp;D"/></VLANS>
+<VTP><DOMAIN_NAME>CORP</DOMAIN_NAME></VTP>
+<RUNNINGCONFIG>
+<LINE>hostname SW1</LINE>
+<LINE>interface GigabitEthernet0/1</LINE>
+<LINE> switchport mode trunk</LINE>
+<LINE> switchport trunk allowed vlan 10,20</LINE>
+<LINE>interface Vlan10</LINE>
+<LINE> ip address 192.168.10.2 255.255.255.0</LINE>
+<LINE>end</LINE>
+</RUNNINGCONFIG></ENGINE></DEVICE>
+</DEVICES><LINKS/></NETWORK></PACKETTRACER5>"""
+    lab = ModelLab.from_bytes(xml)
+    rep = grade_lab(lab, against=lab)
+    assert rep.passed is True
+    assert rep.percentage == 100.0
+
+    states = _extract_network_state(lab.network)
+    r1 = states["R1"]
+    assert r1.interfaces["GigabitEthernet0/0"].ip == "192.168.1.1"
+    assert r1.interfaces["GigabitEthernet0/0"].secondary_ips == [("192.168.2.1", "255.255.255.0")]
+    assert r1.flat_props["Ports/GigabitEthernet0/0/Description"] == "Uplink R&D <Core>"
+    assert r1.flat_props["OSPF/1/Default Information"] == "1"
+    assert r1.flat_props["Ports/GigabitEthernet0/0/OSPF Area"] == "0"
+    assert ("0.0.0.0", "0.0.0.0", "Serial0/0/0") in r1.static_routes
+    assert ("10.1.0.0", "255.255.0.0", "GigabitEthernet0/0 10.0.0.2") in r1.static_routes
+
+    sw1 = states["SW1"]
+    assert sw1.vlans["10"] == "R&D"
+    assert sw1.vtp_domain == "CORP"
+    assert sw1.flat_props["VTP/Domain Name"] == "CORP"
+    assert sw1.flat_props["Ports/Vlan10/Port Up"] == "1"
+    assert sw1.flat_props["Ports/GigabitEthernet0/1/Trunk Allowed VLANs"] == "10,20"
+
+
+def test_v340_custom_points_slimming_and_rounding_feedback() -> None:
+    pka_pts = b"""<PACKETTRACER5_ACTIVITY>
+<PACKETTRACER5><NETWORK><DEVICES><DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>R1</NAME><POWER>true</POWER>
+<RUNNINGCONFIG><LINE>hostname Router</LINE><LINE>end</LINE></RUNNINGCONFIG></ENGINE></DEVICE></DEVICES><LINKS/></NETWORK></PACKETTRACER5>
+<PACKETTRACER5><NETWORK><DEVICES><DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>R1</NAME><POWER>true</POWER>
+<RUNNINGCONFIG><LINE>hostname Router</LINE><LINE>end</LINE></RUNNINGCONFIG></ENGINE></DEVICE></DEVICES><LINKS/></NETWORK></PACKETTRACER5>
+<PACKETTRACER5><NETWORK><DEVICES><DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>R1</NAME><POWER>true</POWER>
+<RUNNINGCONFIG><LINE>hostname R1</LINE><LINE>end</LINE></RUNNINGCONFIG></ENGINE></DEVICE></DEVICES><LINKS/></NETWORK></PACKETTRACER5>
+<COMPARISONS><NODE><NAME checkType="0">Network</NAME><ID>Network</ID>
+<NODE><NAME checkType="0">R1</NAME><ID>R1</ID>
+<NODE><NAME checkType="0" nodeValue="R1">Host Name</NAME><ID>Host Name</ID><POINTS>10</POINTS></NODE>
+</NODE></NODE></COMPARISONS>
+<INITIALSETUP><NODE><NAME>Network</NAME><ID>Network</ID>
+<NODE><NAME>R1</NAME><ID>R1</ID>
+<NODE><NAME nodeValue="Router">Host Name</NAME><ID>Host Name</ID><POINTS>10</POINTS></NODE>
+</NODE></NODE></INITIALSETUP>
+</PACKETTRACER5_ACTIVITY>"""
+    r_lab = grade_lab(ModelLab.from_bytes(pka_pts))
+    r_bytes = grade_bytes(pka_pts)
+    assert r_lab.points_possible == 10
+    assert r_bytes.points_possible == 10
+
+    # Rounding / feedback alignment: 2/3 pts at threshold 66.67 must NOT pass or contradict feedback
+    pka_round = b"""<PACKETTRACER5_ACTIVITY>
+<PACKETTRACER5><NETWORK><DEVICES><DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>R1</NAME><POWER>true</POWER>
+<RUNNINGCONFIG><LINE>hostname R1</LINE><LINE>end</LINE></RUNNINGCONFIG></ENGINE></DEVICE></DEVICES><LINKS/></NETWORK></PACKETTRACER5>
+<COMPARISONS><NODE><NAME checkType="1">Network</NAME><ID>Network</ID>
+<NODE><NAME checkType="1">R1</NAME><ID>R1</ID>
+<NODE><NAME checkType="1" nodeValue="2911">Device Model</NAME><ID>Device Model</ID><POINTS>1</POINTS></NODE>
+<NODE><NAME checkType="1" nodeValue="R1">Host Name</NAME><ID>Host Name</ID><POINTS>1</POINTS></NODE>
+<NODE><NAME checkType="1" nodeValue="WRONG">IP Domain Name</NAME><ID>IP Domain Name</ID><POINTS>1</POINTS></NODE>
+</NODE></NODE></COMPARISONS>
+<OVERALL_COMPLETE_FEEDBACK>COMPLETE</OVERALL_COMPLETE_FEEDBACK>
+<OVERALL_INCOMPLETE_FEEDBACK>INCOMPLETE</OVERALL_INCOMPLETE_FEEDBACK>
+</PACKETTRACER5_ACTIVITY>"""
+    rep_round = grade_lab(ModelLab.from_bytes(pka_round), pass_threshold=66.67)
+    assert rep_round.percentage == 66.67
+    assert rep_round.passed is False
+    assert rep_round.feedback == "INCOMPLETE"
+
+    # 100.0 threshold requires exact full points even when rounded percentage is 100.0
+    gr_almost = GradeReport(
+        target="t",
+        mode="m",
+        points_earned=19999,
+        points_possible=20000,
+        items=(),
+        devices=(),
+        pass_threshold=100.0,
+    )
+    assert gr_almost.percentage == 100.0
+    assert gr_almost.passed is False
+
+
+def test_v340_dhcp_relay_disabled_and_roas_vlan_bfs() -> None:
+    # 1. Relayed DHCP to disabled Server-PT must NOT resolve gateway
+    xml_disabled = b"""<PACKETTRACER5><NETWORK><DEVICES>
+<DEVICE><ENGINE><TYPE model="PC-PT">Pc</TYPE><NAME>PC1</NAME><POWER>true</POWER>
+<SAVE_REF_ID>s_pc1</SAVE_REF_ID><GATEWAY/>
+<MODULE><PORT><TYPE>eCopperFastEthernet</TYPE><PORT_DHCP_ENABLE>true</PORT_DHCP_ENABLE><POWER>true</POWER></PORT></MODULE>
+</ENGINE></DEVICE>
+<DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>R1</NAME><POWER>true</POWER>
+<SAVE_REF_ID>s_r1</SAVE_REF_ID>
+<RUNNINGCONFIG>
+<LINE>interface GigabitEthernet0/0</LINE>
+<LINE> ip address 10.1.0.1 255.255.255.0</LINE>
+<LINE> ip helper-address 10.2.0.10</LINE>
+<LINE>interface GigabitEthernet0/1</LINE>
+<LINE> ip address 10.2.0.1 255.255.255.0</LINE>
+<LINE>end</LINE>
+</RUNNINGCONFIG></ENGINE></DEVICE>
+<DEVICE><ENGINE><TYPE model="Server-PT">Server</TYPE><NAME>SRV1</NAME><POWER>true</POWER>
+<SAVE_REF_ID>s_srv</SAVE_REF_ID>
+<MODULE><PORT><TYPE>eCopperFastEthernet</TYPE><IP>10.2.0.10</IP><SUBNET>255.255.255.0</SUBNET><POWER>true</POWER></PORT></MODULE>
+<DHCP_SERVERS><ASSOCIATED_PORTS><ASSOCIATED_PORT><NAME>FastEthernet0</NAME>
+<DHCP_SERVER><ENABLED>0</ENABLED><POOLS>
+<POOL><NAME>P1</NAME><NETWORK>10.1.0.0</NETWORK><MASK>255.255.255.0</MASK><DEFAULT_ROUTER>10.1.0.1</DEFAULT_ROUTER><DNS_SERVER>10.2.0.10</DNS_SERVER></POOL>
+</POOLS></DHCP_SERVER></ASSOCIATED_PORT></ASSOCIATED_PORTS></DHCP_SERVERS>
+</ENGINE></DEVICE>
+</DEVICES><LINKS>
+<LINK><TYPE>eCopper</TYPE><CABLE><FROM>s_pc1</FROM><TO>s_r1</TO><PORT>FastEthernet0</PORT><PORT>GigabitEthernet0/0</PORT></CABLE></LINK>
+<LINK><TYPE>eCopper</TYPE><CABLE><FROM>s_r1</FROM><TO>s_srv</TO><PORT>GigabitEthernet0/1</PORT><PORT>FastEthernet0</PORT></CABLE></LINK>
+</LINKS></NETWORK></PACKETTRACER5>"""
+    st_dis = _extract_network_state(ModelLab.from_bytes(xml_disabled).network)
+    assert st_dis["PC1"].default_gateway == ""
+
+    # 2. Router-on-a-stick subinterface matching PC's VLAN 10 via switch trunk
+    xml_roas = b"""<PACKETTRACER5><NETWORK><DEVICES>
+<DEVICE><ENGINE><TYPE model="PC-PT">Pc</TYPE><NAME>PC10</NAME><POWER>true</POWER>
+<SAVE_REF_ID>s_pc10</SAVE_REF_ID><GATEWAY/>
+<MODULE><PORT><TYPE>eCopperFastEthernet</TYPE><PORT_DHCP_ENABLE>true</PORT_DHCP_ENABLE><POWER>true</POWER></PORT></MODULE>
+</ENGINE></DEVICE>
+<DEVICE><ENGINE><TYPE model="2960-24TT">Switch</TYPE><NAME>SW1</NAME><POWER>true</POWER>
+<SAVE_REF_ID>s_sw1</SAVE_REF_ID>
+<RUNNINGCONFIG>
+<LINE>interface FastEthernet0/1</LINE>
+<LINE> switchport mode access</LINE>
+<LINE> switchport access vlan 10</LINE>
+<LINE>interface GigabitEthernet0/1</LINE>
+<LINE> switchport mode trunk</LINE>
+<LINE> switchport trunk allowed vlan 10,20</LINE>
+<LINE>end</LINE>
+</RUNNINGCONFIG></ENGINE></DEVICE>
+<DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>R1</NAME><POWER>true</POWER>
+<SAVE_REF_ID>s_r1</SAVE_REF_ID>
+<RUNNINGCONFIG>
+<LINE>ip dhcp pool V10</LINE>
+<LINE> network 10.10.0.0 255.255.255.0</LINE>
+<LINE> default-router 10.10.0.1</LINE>
+<LINE> dns-server 10.10.0.5</LINE>
+<LINE>ip dhcp pool V20</LINE>
+<LINE> network 10.20.0.0 255.255.255.0</LINE>
+<LINE> default-router 10.20.0.1</LINE>
+<LINE>interface GigabitEthernet0/0</LINE>
+<LINE> no ip address</LINE>
+<LINE>interface GigabitEthernet0/0.10</LINE>
+<LINE> encapsulation dot1Q 10</LINE>
+<LINE> ip address 10.10.0.1 255.255.255.0</LINE>
+<LINE>interface GigabitEthernet0/0.20</LINE>
+<LINE> encapsulation dot1Q 20</LINE>
+<LINE> ip address 10.20.0.1 255.255.255.0</LINE>
+<LINE>end</LINE>
+</RUNNINGCONFIG></ENGINE></DEVICE>
+</DEVICES><LINKS>
+<LINK><TYPE>eCopper</TYPE><CABLE><FROM>s_pc10</FROM><TO>s_sw1</TO><PORT>FastEthernet0</PORT><PORT>FastEthernet0/1</PORT></CABLE></LINK>
+<LINK><TYPE>eCopper</TYPE><CABLE><FROM>s_sw1</FROM><TO>s_r1</TO><PORT>GigabitEthernet0/1</PORT><PORT>GigabitEthernet0/0</PORT></CABLE></LINK>
+</LINKS></NETWORK></PACKETTRACER5>"""
+    st_roas = _extract_network_state(ModelLab.from_bytes(xml_roas).network)
+    assert st_roas["PC10"].default_gateway == "10.10.0.1"
+    assert st_roas["PC10"].dns_server == "10.10.0.5"
+
+
+def test_v340_ipv6_bgp_eigrp_and_continue_on_error(tmp_path: Path) -> None:
+    ans_xml = b"""<PACKETTRACER5><NETWORK><DEVICES>
+<DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>R1</NAME><POWER>true</POWER>
+<RUNNINGCONFIG>
+<LINE>hostname R1</LINE>
+<LINE>ipv6 unicast-routing</LINE>
+<LINE>interface GigabitEthernet0/0</LINE>
+<LINE> ip address 10.0.0.1 255.255.255.0</LINE>
+<LINE> ipv6 address 2001:0db8:0001::1/64</LINE>
+<LINE> ipv6 address fe80::1 link-local</LINE>
+<LINE>router bgp 65001</LINE>
+<LINE> bgp router-id 1.1.1.1</LINE>
+<LINE> neighbor 10.0.0.2 remote-as 65002</LINE>
+<LINE> network 10.0.0.0 mask 255.255.255.0</LINE>
+<LINE>router eigrp 100</LINE>
+<LINE> network 10.0.0.0 0.0.0.255</LINE>
+<LINE>ipv6 route ::/0 2001:0db8:0001::2</LINE>
+<LINE>end</LINE>
+</RUNNINGCONFIG></ENGINE></DEVICE>
+</DEVICES><LINKS/></NETWORK></PACKETTRACER5>"""
+    # Student uses compressed IPv6 form -> canonical comparison must pass
+    stu_xml = ans_xml.replace(b"2001:0db8:0001::1/64", b"2001:db8:1::1/64").replace(
+        b"2001:0db8:0001::2", b"2001:db8:1::2"
+    )
+    rep = grade_bytes(stu_xml, against=ans_xml)
+    assert rep.passed is True
+    paths = {it.path for it in rep.items}
+    assert "R1/Routesv6/Ipv6 Unicast Routing" in paths
+    assert "R1/Ports/GigabitEthernet0/0/Ipv6 Address" in paths
+    assert "R1/Ports/GigabitEthernet0/0/Link Local" in paths
+    assert "R1/Routesv6/Static/::/0 via 2001:0db8:0001::2" in paths
+    assert "R1/BGP/Autonomous System" in paths
+    assert "R1/BGP/Neighbors/10.0.0.2" in paths
+    assert "R1/EIGRP/100/Networks/10.0.0.0/0.0.0.255" in paths
+
+    # Unmatched --categories must report an error instead of 100% PASS
+    rep_empty_cat = grade_bytes(stu_xml, against=ans_xml, categories=["NoSuchCategory"])
+    assert rep_empty_cat.passed is False
+    assert rep_empty_cat.error
+
+    # continue_on_error preserves valid reports and records corrupt file with filename
+    good_pkt = tmp_path / "good.pkt"
+    bad_pkt = tmp_path / "corrupt.pkt"
+    good_pkt.write_bytes(encode_bytes(stu_xml))
+    bad_pkt.write_bytes(b"not a valid packet tracer file")
+    reps = grade_batch([good_pkt, bad_pkt], against=ModelLab.from_bytes(ans_xml), continue_on_error=True)
+    assert len(reps) == 2
+    assert reps[0].passed is True
+    assert reps[1].passed is False
+    assert "corrupt.pkt" in reps[1].error or "corrupt.pkt" in reps[1].target
+
+
+def test_load_lab_bytes_ciphertext_starting_with_lt_and_xml_prefixes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from pkt_core.errors import FormatError
+    from pkt_core.grade import evaluator as ev
+
+    sample_xml = (
+        b"<PACKETTRACER5><NETWORK><DEVICES>"
+        b'<DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>R1</NAME>'
+        b"<POWER>true</POWER></ENGINE></DEVICE>"
+        b"</DEVICES><LINKS/></NETWORK></PACKETTRACER5>"
+    )
+
+    # 1. Ciphertext starting with '<' (0x3C) must go through decode_bytes(), not parse_xml_bytes()
+    fake_ct = b"<\x07\xf1\xa5\xe8\x89&\xff\x1aH\x97xF<c\xd0\xbd\xef"
+    assert not ev._looks_like_pt_xml(fake_ct, source_name="student.pkt")
+    decode_calls: list[bytes] = []
+
+    def _fake_decode(raw: bytes) -> SimpleNamespace:
+        decode_calls.append(raw)
+        return SimpleNamespace(xml=sample_xml)
+
+    monkeypatch.setattr(ev, "decode_bytes", _fake_decode)
+    loaded = ev._load_lab_bytes(fake_ct, source_name="student.pkt")
+    assert decode_calls == [fake_ct]
+    assert loaded.devices[0].name == "R1"
+
+    # When decode_bytes() fails on a '<'-prefixed container, error is attributed to source_name
+    def _fail_decode(_raw: bytes) -> SimpleNamespace:
+        raise FormatError("no known format authenticated")
+
+    monkeypatch.setattr(ev, "decode_bytes", _fail_decode)
+    with pytest.raises(FormatError, match="student.pkt"):
+        ev._load_lab_bytes(fake_ct, source_name="student.pkt")
+
+    # 2. Real PT XML variants (direct, <?xml, UTF-8 BOM, leading comment, .xml filename) bypass decode_bytes
+    decode_calls.clear()
+    monkeypatch.setattr(ev, "decode_bytes", _fake_decode)
+    for variant, src in (
+        (sample_xml, "mem"),
+        (b'<?xml version="1.0"?>\n' + sample_xml, "mem"),
+        (b"\xef\xbb\xbf  " + sample_xml, "mem"),
+        (b"<!-- header -->\n" + sample_xml, "mem"),
+        (sample_xml, "lab.xml"),
+    ):
+        assert ev._looks_like_pt_xml(variant, source_name=src)
+        lab = ev._load_lab_bytes(variant, source_name=src)
+        assert lab.devices[0].name == "R1"
+    assert decode_calls == []
+
+

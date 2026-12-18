@@ -65,7 +65,7 @@ The file opens as a **real graded activity**, not just a topology:
 
 Three rough edges, all found by doing this for the first time:
 
-1. **Device names can collide with the seed.** `tools/network_seed.xml`
+1. **Device names can collide with the seed.** `src/pkt_core/data/network_seed.xml`
    contributes 7 pre-existing devices (`SW1`, `R2`, `PC-A`, `PC-B`, `Server`, …).
    `add_device()` raises `ValueError` on a collision by default; pass
    `--prune-seed` to `make_scored_lab.py` (or call `lab.prune_seed_devices()`)

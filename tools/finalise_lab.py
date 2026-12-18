@@ -34,9 +34,10 @@ Both gates are re-run *after* writing, on the bytes actually written.
 Usage
 -----
     python3 tools/finalise_lab.py lab.pkt
+    python3 tools/finalise_lab.py --bundled-templates lab.pkt
     python3 tools/finalise_lab.py --rename-pools pools.json lab.pkt
     python3 tools/finalise_lab.py --dry-run lab.pkt
-    python3 tools/finalise_lab.py --templates tools/device_templates.json lab.pkt
+    python3 tools/finalise_lab.py --templates src/pkt_core/data/device_templates.json lab.pkt
 
 ``--dry-run`` runs every step and both gates but writes nothing.
 """
@@ -164,6 +165,7 @@ def finalise(
     dst: Path,
     *,
     templates: Path | None,
+    bundled_templates: bool = False,
     renames: list[dict[str, str]],
     do_repack: bool,
     do_sanitize: bool,
@@ -174,6 +176,12 @@ def finalise(
     print(f"== {src}")
     print(f"  in    {_fmt_layout(_gate_layout(xml.encode('utf-8')))}")
 
+    leftovers = (
+        TemplateLeftovers.from_device_templates_json(templates)
+        if templates is not None
+        else (TemplateLeftovers.from_bundled() if bundled_templates else None)
+    )
+
     # 1. layout
     if do_repack:
         xml, moves = repack_layout.repack_xml(xml)
@@ -183,11 +191,6 @@ def finalise(
 
     # 2. template leftovers
     if do_sanitize:
-        leftovers = (
-            TemplateLeftovers.from_device_templates_json(templates)
-            if templates is not None
-            else None
-        )
         raw_xml = xml.encode("utf-8")
         xml_b, report = sanitize_xml(raw_xml, leftovers=leftovers)
         xml = xml_b.decode("utf-8")
@@ -207,11 +210,6 @@ def finalise(
     verified = decode_bytes(out, fmt).xml == xml.encode("utf-8")
 
     lab = Lab.from_bytes(xml.encode("utf-8"))
-    leftovers = (
-        TemplateLeftovers.from_device_templates_json(templates)
-        if templates is not None
-        else None
-    )
     audit = validate_lab(lab, leftovers=leftovers)
     inv = inventory(lab, leftovers=leftovers)
     lay = _gate_layout(xml.encode("utf-8"))
@@ -252,6 +250,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="write here instead (single input only)")
     ap.add_argument("--templates", type=Path, default=None,
                     help="device_templates.json; enables leftover detection")
+    ap.add_argument("--bundled-templates", action="store_true",
+                    help="use the device_templates.json bundled with pkt_core")
     ap.add_argument("--rename-pools", type=Path, default=None,
                     help='JSON list of {"name","network","new"} pool renames')
     ap.add_argument("--no-repack", action="store_true",
@@ -272,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.out is not None and len(args.labs) != 1:
         ap.error("--out takes exactly one input lab")
+    if args.templates is not None and args.bundled_templates:
+        ap.error("pass either --templates or --bundled-templates, not both")
 
     renames: list[dict[str, str]] = []
     if args.rename_pools is not None:
@@ -290,6 +292,7 @@ def main(argv: list[str] | None = None) -> int:
             lab,
             args.out or lab,
             templates=args.templates,
+            bundled_templates=args.bundled_templates,
             renames=renames,
             do_repack=not args.no_repack,
             do_sanitize=not args.no_sanitize,

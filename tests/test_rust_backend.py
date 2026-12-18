@@ -323,7 +323,7 @@ def _ok_corpus_files() -> list[Path]:
 
 
 @requires_rust
-def test_container_end_to_end_rust_vs_pure() -> None:
+def test_container_end_to_end_rust_vs_pure(monkeypatch: pytest.MonkeyPatch) -> None:
     """Real containers decode to byte-identical XML: Rust backend vs pure.
 
     The strongest end-to-end proof: the whole detect -> EAX open -> qUncompress
@@ -336,13 +336,10 @@ def test_container_end_to_end_rust_vs_pure() -> None:
     if len(files) < 5:
         pytest.skip("corpus index / internet corpus files are unavailable")
 
-    os.environ["PKT_CORE_BACKEND"] = "pure"
-    try:
-        pure_xml = {path.name: decode_bytes(path.read_bytes()).xml for path in files}
-        os.environ["PKT_CORE_BACKEND"] = "rust"
-        rust_xml = {path.name: decode_bytes(path.read_bytes()).xml for path in files}
-    finally:
-        os.environ.pop("PKT_CORE_BACKEND", None)
+    monkeypatch.setenv("PKT_CORE_BACKEND", "pure")
+    pure_xml = {path.name: decode_bytes(path.read_bytes()).xml for path in files}
+    monkeypatch.setenv("PKT_CORE_BACKEND", "rust")
+    rust_xml = {path.name: decode_bytes(path.read_bytes()).xml for path in files}
 
     assert rust_xml.keys() == pure_xml.keys()
     for name in pure_xml:
@@ -397,7 +394,10 @@ def test_import_and_pure_path_work_without_rust_module() -> None:
     # contradiction rather than a meaningful assertion.
     clean_env = {k: v for k, v in os.environ.items()
                  if k not in ("PKT_CORE_BACKEND", "PKT_CORE_DISABLE_RUST")}
-    clean_env["PYTHONPATH"] = str(SRC_DIR)
+    existing_pp = clean_env.get("PYTHONPATH")
+    clean_env["PYTHONPATH"] = (
+        f"{SRC_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(SRC_DIR)
+    )
     proc = subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
@@ -411,6 +411,7 @@ def test_import_and_pure_path_work_without_rust_module() -> None:
 @requires_rust
 def test_disable_rust_env_masks_the_module(monkeypatch: pytest.MonkeyPatch) -> None:
     """PKT_CORE_DISABLE_RUST=1 makes the probe report the module as absent."""
+    monkeypatch.delenv("PKT_CORE_BACKEND", raising=False)
     monkeypatch.setenv("PKT_CORE_DISABLE_RUST", "1")
     ciphers._reset_rust_probe()
     try:
@@ -420,7 +421,7 @@ def test_disable_rust_env_masks_the_module(monkeypatch: pytest.MonkeyPatch) -> N
         cipher = get_cipher("twofish", key)
         assert type(cipher).__module__.startswith("pkt_core")
     finally:
-        monkeypatch.delenv("PKT_CORE_DISABLE_RUST")
+        monkeypatch.delenv("PKT_CORE_DISABLE_RUST", raising=False)
         ciphers._reset_rust_probe()
     assert ciphers.rust_available() is True
 
@@ -443,7 +444,9 @@ def test_auto_prefers_rust() -> None:
 
 @requires_rust
 @pytest.mark.parametrize(("name", "key_len"), CIPHER_KEY_SIZES_FOR_TEST)
-def test_backend_pinning_agrees(name: str, key_len: int) -> None:
+def test_backend_pinning_agrees(
+    name: str, key_len: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Explicit backend= and PKT_CORE_BACKEND both work and agree byte-wise."""
     rng = random.Random(f"pin/{name}/{key_len}")
     key = rng.randbytes(key_len)
@@ -458,19 +461,17 @@ def test_backend_pinning_agrees(name: str, key_len: int) -> None:
     assert type(pure) is _PURE_CLASSES[name]
     assert pure.encrypt_block(block) == expected
 
-    os.environ["PKT_CORE_BACKEND"] = "pure"
-    try:
-        env_forced = get_cipher(name, key)
-        assert type(env_forced) is _PURE_CLASSES[name]
-    finally:
-        os.environ.pop("PKT_CORE_BACKEND", None)
+    monkeypatch.setenv("PKT_CORE_BACKEND", "pure")
+    env_forced = get_cipher(name, key)
+    assert type(env_forced) is _PURE_CLASSES[name]
+    monkeypatch.delenv("PKT_CORE_BACKEND", raising=False)
     assert get_cipher(name, key).encrypt_block(block) == expected
 
 
 def test_backend_pinning_gcrypt_and_errors() -> None:
     """gcrypt pinning works where it applies; bad names are rejected."""
     with pytest.raises(ValueError):
-        get_cipher("twofish", b"\x00" * 16, backend="openssl")
+        get_cipher("twofish", b"\x00" * 16, backend="openssl")  # type: ignore[arg-type]
     with pytest.raises(UnsupportedCipherError):
         get_cipher("nope", b"\x00" * 16)
     with pytest.raises(ValueError):
@@ -503,3 +504,96 @@ def test_native_rejects_bad_keys_and_blocks() -> None:
         cipher.encrypt_block(b"\x00" * 15)
     with pytest.raises(ValueError):
         cipher.encrypt_block(b"\x00" * 17)
+    with pytest.raises(ValueError):
+        cipher.ctr_crypt(b"\x00" * 12, b"abc")
+    with pytest.raises(ValueError):
+        cipher.cmac(b"abc", (b"\x00" * 15, b"\x00" * 16))
+    with pytest.raises(ValueError):
+        cipher.cmac(b"abc", (b"\x00" * 16, b"\x00" * 15))
+    for fn in (cipher.eax_open, cipher.eax_verify, cipher.eax_open_if_valid):
+        with pytest.raises(ValueError):
+            fn(b"\x10" * 16, b"\x00" * 15)
+
+
+# ---------------------------------------------------------------------------
+# native CMAC / CTR / EAX == pure Python
+# ---------------------------------------------------------------------------
+@requires_rust
+@pytest.mark.parametrize(
+    ("name", "key_len"),
+    [
+        ("twofish", 16),
+        ("twofish", 32),
+        ("serpent128", 16),
+        ("serpent192", 24),
+        ("serpent256", 32),
+        ("cast256", 16),
+        ("cast256", 32),
+    ],
+)
+def test_rust_cmac_ctr_eax_matches_pure(
+    name: str, key_len: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native CMAC, CTR, and EAX match pure Python byte-for-byte across edge lengths."""
+    from pkt_core.crypto import primitives as prim
+
+    rng = random.Random(f"aead/{name}/{key_len}")
+    key = rng.randbytes(key_len)
+    iv = rng.randbytes(16)
+    native_c = get_cipher(name, key, backend="rust")
+    pure_c = get_cipher(name, key, backend="pure")
+    sk = prim.cmac_subkeys(pure_c.encrypt_block)
+
+    for length in (0, 1, 15, 16, 17, 31, 32, 33, 100):
+        msg = rng.randbytes(length)
+
+        # CMAC: direct native (default & explicit subkeys) vs pure Python
+        pure_mac = prim.cmac(pure_c.encrypt_block, msg, sk)
+        assert prim.cmac(native_c.encrypt_block, msg, sk) == pure_mac
+        assert getattr(native_c, "cmac")(msg) == pure_mac
+
+        # CTR (including 128-bit counter wraparound from 0xFF..FF -> 0x00..00)
+        for nonce in (iv, b"\xff" * 16):
+            pure_ctr = prim.ctr_crypt(pure_c.encrypt_block, nonce, msg)
+            assert prim.ctr_crypt(native_c.encrypt_block, nonce, msg) == pure_ctr
+
+        # EAX seal / open / verify / single-pass _eax_try_open
+        monkeypatch.setenv("PKT_CORE_BACKEND", "pure")
+        pure_sealed = prim.eax_seal(name, key, iv, msg)
+        pure_opened = prim.eax_open(name, key, iv, pure_sealed)
+        monkeypatch.setenv("PKT_CORE_BACKEND", "rust")
+        rust_sealed = prim.eax_seal(name, key, iv, msg)
+        assert rust_sealed == pure_sealed
+        rust_opened = prim.eax_open(name, key, iv, rust_sealed)
+        assert rust_opened == pure_opened
+        assert rust_opened.valid is True
+        assert prim.eax_verify(name, key, iv, rust_sealed) is True
+        assert prim._eax_try_open(name, key, iv, rust_sealed) == msg
+
+        # Tampered ciphertext/tag must fail verify & _eax_try_open, while eax_open returns tags
+        bad = rust_sealed[:-1] + bytes([rust_sealed[-1] ^ 0x01])
+        assert prim.eax_verify(name, key, iv, bad) is False
+        assert prim._eax_try_open(name, key, iv, bad) is None
+        bad_open = prim.eax_open(name, key, iv, bad)
+        assert bad_open.valid is False
+        assert bad_open.plaintext == msg
+
+
+@requires_rust
+def test_rust_container_roundtrip_matches_pure_all_formats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every modern container flavour encodes and decodes identically on rust vs pure."""
+    from pkt_core.codec.container import decode_bytes, detect_format, encode_bytes
+
+    xml = b"<PACKETTRACER5><VERSION>9.0.1.0858</VERSION><DATA>" + b"abc" * 500 + b"</DATA></PACKETTRACER5>"
+    for fmt in ("pkt", "log", "pkc", "pta", "sm", "userapp"):
+        monkeypatch.setenv("PKT_CORE_BACKEND", "pure")
+        pure_blob = encode_bytes(xml, fmt)
+        monkeypatch.setenv("PKT_CORE_BACKEND", "rust")
+        rust_blob = encode_bytes(xml, fmt)
+        assert rust_blob == pure_blob, fmt
+        assert detect_format(rust_blob) == fmt
+        decoded = decode_bytes(rust_blob)
+        assert decoded.format_name == fmt
+        assert decoded.xml == xml

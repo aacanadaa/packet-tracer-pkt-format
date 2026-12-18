@@ -32,7 +32,7 @@ $ pip install --no-deps --index-url https://aacanadaa.github.io/packet-tracer-pk
 # --index-url + --no-deps avoids falling back to PyPI for these packages.
 ```
 
-You can also pin a tag (e.g. `@v3.3.2`), download `.whl` files directly from [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases), or pull `ghcr.io/aacanadaa/packet-tracer-pkt-format:latest` (includes `pkt_core_native`). The legacy `0.4.1` listing on PyPI is unmaintained.
+You can also pin a tag (e.g. `@v3.4.0`), download `.whl` files directly from [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases), or pull `ghcr.io/aacanadaa/packet-tracer-pkt-format:latest` (includes `pkt_core_native`). The legacy `0.4.1` listing on PyPI is unmaintained.
 
 Requires Python 3.10+ and `pydantic`. Pure-Python Twofish, Serpent, and CAST-256 implementations are built in; if `pkt_core_native` or `libgcrypt` is installed, it is used automatically.
 
@@ -61,7 +61,8 @@ From a repo checkout, the standalone `pt9.py` script (uses `libgcrypt` directly,
 Decode, inspect, and re-encode byte for byte:
 
 ```python
-from pkt_core import Lab, decode, encode_bytes
+from pkt_core import decode, encode_bytes
+from pkt_core.models import Lab
 
 container = decode("my_lab.pkt")
 lab = Lab.from_bytes(container.xml)
@@ -71,7 +72,7 @@ print(len(lab.devices), "devices,", len(lab.links), "links")
 rebuilt = encode_bytes(container.xml, container.format_name, original=container)
 ```
 
-Build a lab offline (`Lab` bundles a seed XML, 146 device templates, and 78 module templates):
+Build a lab offline (`Lab` bundles a seed XML, 137 device templates, and 78 module templates):
 
 ```python
 from pkt_core import Lab

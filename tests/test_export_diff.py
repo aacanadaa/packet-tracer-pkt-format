@@ -68,7 +68,7 @@ def lab_b() -> Lab:
 # Export
 # --------------------------------------------------------------------------
 def test_all_formats_registered() -> None:
-    assert set(EXPORTERS) == {"graphviz", "netbox", "containerlab"}
+    assert set(EXPORTERS) == {"graphviz", "netbox", "containerlab", "mermaid"}
 
 
 def test_graphviz_contains_nodes_and_edges(lab_a: Lab) -> None:
@@ -223,3 +223,99 @@ def test_diff_matches_ports_by_mac() -> None:
         Lab.from_bytes(_router_xml([("eSerial", "")])),
     ).devices
     assert set(dev.port_changes) == {"0:eSmartSerial", "0:eSerial"}
+
+
+def test_v340_export_mermaid_containerlab_and_netbox() -> None:
+    xml = (
+        b"<PACKETTRACER5><NETWORK><DEVICES>"
+        b'<DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>Yes</NAME>'
+        b"<SAVE_REF_ID>s1</SAVE_REF_ID>"
+        b"<MODULE><PORT><TYPE>eCopperGigabitEthernet</TYPE><MACADDRESS>0001.0001.0001</MACADDRESS></PORT></MODULE>"
+        b"<RUNNINGCONFIG>"
+        b"<LINE>interface GigabitEthernet0/0</LINE>"
+        b"<LINE> ip address 10.0.0.1 255.255.255.0</LINE>"
+        b"<LINE> ipv6 address 2001:db8::1/64</LINE>"
+        b"<LINE>end</LINE>"
+        b"</RUNNINGCONFIG></ENGINE></DEVICE>"
+        b'<DEVICE><ENGINE><TYPE model="2960-24TT">Switch</TYPE><NAME>100</NAME>'
+        b"<SAVE_REF_ID>s2</SAVE_REF_ID>"
+        b"<MODULE><PORT><TYPE>eCopperGigabitEthernet</TYPE><MACADDRESS>0002.0002.0002</MACADDRESS></PORT></MODULE>"
+        b"</ENGINE></DEVICE>"
+        b"</DEVICES><LINKS>"
+        b"<LINK><TYPE>eCopper</TYPE><CABLE><FROM>s1</FROM><TO>s2</TO>"
+        b"<PORT>GigabitEthernet0/0</PORT><PORT>GigabitEthernet0/1</PORT><TYPE>eStraightThrough</TYPE></CABLE></LINK>"
+        b"<LINK><TYPE>eCopper</TYPE><CABLE><FROM>s1</FROM><TO>save-ref-id:dangling</TO>"
+        b"<PORT>GigabitEthernet0/1</PORT><PORT>GigabitEthernet0/1</PORT></CABLE></LINK>"
+        b"</LINKS></NETWORK></PACKETTRACER5>"
+    )
+    lab = Lab.from_bytes(xml)
+
+    # Mermaid flowchart
+    mmd = export(lab, "mermaid")
+    assert mmd.startswith("flowchart LR")
+    assert 'd0["Yes<br/>Router 2911"]' in mmd
+    assert 'd0 ---|"GigabitEthernet0/0' in mmd
+    assert "dangling" not in mmd
+
+    # Containerlab quotes reserved/numeric node keys & skips dangling links
+    clab = export(lab, "containerlab")
+    assert '    "Yes":' in clab
+    assert '    "100":' in clab
+    assert "dangling" not in clab
+
+    # Empty topology emits valid YAML {} / []
+    empty_clab = export(Lab.from_bytes(b"<PACKETTRACER5><NETWORK><DEVICES/><LINKS/></NETWORK></PACKETTRACER5>"), "containerlab")
+    assert "  nodes: {}" in empty_clab
+    assert "  links: []" in empty_clab
+
+    # NetBox interface names match cable port names and include IPv4/IPv6 CIDR
+    nb = json.loads(export(lab, "netbox"))
+    r_ifaces = {it["name"]: it for it in nb["devices"][0]["interfaces"]}
+    assert "GigabitEthernet0/0" in r_ifaces
+    assert "10.0.0.1/24" in r_ifaces["GigabitEthernet0/0"]["ip_addresses"]
+    assert "2001:db8::1/64" in r_ifaces["GigabitEthernet0/0"]["ip_addresses"]
+
+
+def test_v340_diff_end_device_vlans_startup_services_and_ignore_layout() -> None:
+    xml_a = b"""<PACKETTRACER5><NETWORK><DEVICES>
+<DEVICE><ENGINE><TYPE model="PC-PT">Pc</TYPE><NAME>PC1</NAME><POWER>true</POWER>
+<GATEWAY>192.168.1.1</GATEWAY>
+<MODULE><PORT><TYPE>eCopperFastEthernet</TYPE><MACADDRESS>0001.0001.0001</MACADDRESS>
+<IP>192.168.1.10</IP><SUBNET>255.255.255.0</SUBNET><PORT_GATEWAY>192.168.1.1</PORT_GATEWAY>
+<PORT_DNS>8.8.8.8</PORT_DNS><PORT_DHCP_ENABLE>false</PORT_DHCP_ENABLE><POWER>true</POWER>
+</PORT></MODULE></ENGINE>
+<WORKSPACE><LOGICAL><X>10</X><Y>20</Y></LOGICAL></WORKSPACE></DEVICE>
+<DEVICE><ENGINE><TYPE model="2960-24TT">Switch</TYPE><NAME>SW1</NAME><POWER>true</POWER>
+<VLANS><VLAN number="1" name="default"/></VLANS>
+<STARTUPCONFIG><LINE>hostname SW1</LINE></STARTUPCONFIG>
+</ENGINE></DEVICE>
+</DEVICES><LINKS/></NETWORK></PACKETTRACER5>"""
+    xml_b = b"""<PACKETTRACER5><NETWORK><DEVICES>
+<DEVICE><ENGINE><TYPE model="PC-PT">Pc</TYPE><NAME>PC1</NAME><POWER>true</POWER>
+<GATEWAY>10.0.0.1</GATEWAY>
+<MODULE><PORT><TYPE>eCopperFastEthernet</TYPE><MACADDRESS>0001.0001.0001</MACADDRESS>
+<IP>10.0.0.55</IP><SUBNET>255.0.0.0</SUBNET><PORT_GATEWAY>10.0.0.1</PORT_GATEWAY>
+<PORT_DNS>1.1.1.1</PORT_DNS><PORT_DHCP_ENABLE>true</PORT_DHCP_ENABLE><POWER>false</POWER>
+</PORT></MODULE></ENGINE>
+<WORKSPACE><LOGICAL><X>10</X><Y>20</Y></LOGICAL></WORKSPACE></DEVICE>
+<DEVICE><ENGINE><TYPE model="2960-24TT">Switch</TYPE><NAME>SW1</NAME><POWER>true</POWER>
+<VLANS><VLAN number="1" name="default"/><VLAN number="10" name="ENG"/></VLANS>
+<STARTUPCONFIG><LINE>hostname SW1-NEW</LINE></STARTUPCONFIG>
+</ENGINE></DEVICE>
+</DEVICES><LINKS/></NETWORK></PACKETTRACER5>"""
+    d = diff_labs(Lab.from_bytes(xml_a), Lab.from_bytes(xml_b))
+    assert not d.identical
+    text = "\n".join(d.summary_lines())
+    assert "PC1.gateway" in text
+    assert "PC1.port[0001.0001.0001]" in text
+    assert "SW1.vlans" in text
+    assert "startup-config SW1" in text
+    as_d = d.as_dict()
+    assert as_d["identical"] is False
+    assert as_d["startup_configs"]
+
+    # ignore_layout suppresses X/Y coordinate changes
+    moved = xml_a.replace(b"<X>10</X>", b"<X>999</X>")
+    assert not diff_labs(Lab.from_bytes(xml_a), Lab.from_bytes(moved)).identical
+    assert diff_labs(Lab.from_bytes(xml_a), Lab.from_bytes(moved), ignore_layout=True).identical
+

@@ -7,7 +7,7 @@ harvest_library.py -- (re)build the shipped device/module/shape libraries from a
 set of `.pkt`/`.pka` files (e.g. the sample labs Packet Tracer ships).
 
     python3 harvest_library.py --saves /opt/pt/saves --activities ./labs \
-        --out-models tools/device_templates.json \
+        --out-models src/pkt_core/data/device_templates.json \
         --out-shapes tools/device_shapes.json
 
 * models : one complete <DEVICE> block per model (gzip+base64).
@@ -26,8 +26,10 @@ import sys
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.dirname(HERE))
+REPO = os.path.dirname(HERE)
+for _p in (os.path.join(REPO, "src"), HERE, REPO):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 from pkt_core.codec.container import decode  # noqa: E402
 import scoring   # noqa: E402
 import lab_api   # noqa: E402

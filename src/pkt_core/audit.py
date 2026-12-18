@@ -400,6 +400,10 @@ class TemplateLeftovers:
         ``tools/lab_api.load_templates`` reads).
         """
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or not isinstance(doc.get("models"), dict):
+            raise ValueError(
+                f"invalid device templates JSON {path}: expected object with 'models' mapping"
+            )
 
         def decode(value: str) -> bytes:
             raw = base64.b64decode(value)
@@ -450,13 +454,20 @@ class DedupCount:
 
     ``items`` holds one identity per *instance* found; ``leftover_identities``
     are the identities a harvested template carries (empty when no template
-    library was supplied).  Everything else is derived, so the raw and distinct
-    figures can never disagree with the item list.
+    library was supplied).  When ``leftover_mask`` is provided, leftover status
+    is tracked per instance (accounting for device model differences) rather
+    than globally by identity.
     """
 
     family: str
     items: tuple[Identity, ...] = ()
     leftover_identities: frozenset[Identity] = frozenset()
+    leftover_mask: tuple[bool, ...] | None = None
+
+    def _is_item_leftover(self, idx: int, item: Identity) -> bool:
+        if self.leftover_mask is not None and idx < len(self.leftover_mask):
+            return self.leftover_mask[idx]
+        return item in self.leftover_identities
 
     @property
     def raw(self) -> int:
@@ -491,9 +502,18 @@ class DedupCount:
         return self.duplicate_instances == 0
 
     @property
+    def leftover_items(self) -> tuple[Identity, ...]:
+        """Instances classified as template leftovers."""
+        return tuple(
+            item
+            for idx, item in enumerate(self.items)
+            if self._is_item_leftover(idx, item)
+        )
+
+    @property
     def leftover_instances(self) -> int:
         """Instances whose identity is carried by the device template."""
-        return sum(1 for item in self.items if item in self.leftover_identities)
+        return len(self.leftover_items)
 
     @property
     def authored_instances(self) -> int:
@@ -502,7 +522,11 @@ class DedupCount:
 
     @property
     def authored(self) -> tuple[Identity, ...]:
-        return tuple(i for i in self.items if i not in self.leftover_identities)
+        return tuple(
+            item
+            for idx, item in enumerate(self.items)
+            if not self._is_item_leftover(idx, item)
+        )
 
     @property
     def authored_distinct(self) -> int:
@@ -541,12 +565,18 @@ class DedupCount:
 
 
 #: Chassis models that run IOS or ASA and are expected to carry a config.
-#: Kept in step with the allow-list in ``generators/jasdf_aewc/validate.py`` so
-#: the two tools cannot report the same statistic from different definitions.
 NETWORK_DEVICE_MODELS: frozenset[str] = frozenset({
-    "2911", "ISR4331", "ISR4321", "IR1101", "3650-24PS",
-    "3560-24PS", "2960-24TT", "IE-9320", "5505",
+    "1841", "1941", "2620XM", "2621XM", "2811", "2901", "2911",
+    "2950-24", "2950T-24", "2960-24TT", "3560-24PS", "3650-24PS",
+    "5505", "819HG-4G-IOX", "819HGW", "829", "CGR1240",
+    "IE-2000", "IE-3400", "IE-9320", "IE-9320-26S2C",
+    "IR1101", "IR8340", "ISA-3000", "ISR4321", "ISR4331",
+    "PT8200", "Router-PT", "Switch-PT",
 })
+
+_IOS_DEVICE_KINDS: frozenset[str] = frozenset(
+    {"router", "switch", "multilayerswitch", "asa"}
+)
 
 
 @dataclass(frozen=True)
@@ -610,6 +640,8 @@ class ServiceInventory:
     config_lines: ConfigLineStats
     #: ``(device name, zone identities)`` per DNS server — zones are sets.
     dns_records_by_device: tuple[tuple[str, tuple[Identity, ...]], ...] = ()
+    #: ``(device name, full (type, name, ip) identities)`` per DNS server.
+    dns_full_records_by_device: tuple[tuple[str, tuple[Identity, ...]], ...] = ()
 
     def count(self, family: str) -> DedupCount:
         """Look a family up by name (``aaa_clients``, ``dhcp_pools``, ...)."""
@@ -671,18 +703,8 @@ def _port_ips(dev: Device) -> list[str]:
 def _config_line_stats(devices: Sequence[Device]) -> ConfigLineStats:
     """Split config lines into "all blocks" and "network devices".
 
-    A device counts as an IOS/ASA device by its **model**, not by whether it
-    happens to carry a `<STARTUPCONFIG>` element.  The element was the old
-    proxy and it was wrong in both directions: 123 of the 290 devices in the
-    JASDF model carried an *empty* one and were counted as configured, while
-    the only 20 with content were the ones holding factory-default residue
-    (`hostname Router`, `hostname ciscoasa`), so the figure described precisely
-    the devices that were wrong.
-
-    The allow-list matches `generators/jasdf_aewc/validate.py`, which counts the
-    same population for its "configured devices" check.  Two tools reporting the
-    same statistic from different definitions is how a number becomes
-    unfalsifiable; both now key off :data:`NETWORK_DEVICE_MODELS`.
+    A device counts as an IOS/ASA device by its **model** (or IOS/ASA device
+    kind), not by whether it happens to carry a ``<STARTUPCONFIG>`` element.
     """
     blocks = total = ios_blocks = ios_lines = 0
     per_ios: list[int] = []
@@ -696,7 +718,7 @@ def _config_line_stats(devices: Sequence[Device]) -> ConfigLineStats:
         n = len(rc.find_all("LINE"))
         blocks += 1
         total += n
-        if dev.model in NETWORK_DEVICE_MODELS:
+        if dev.model in NETWORK_DEVICE_MODELS or dev.kind.lower() in _IOS_DEVICE_KINDS:
             ios_blocks += 1
             ios_lines += n
             per_ios.append(n)
@@ -728,6 +750,7 @@ def inventory(
     ips: list[Identity] = []
     families: dict[str, list[tuple[str, Identity]]] = {f.name: [] for f in SERVICE_FAMILIES}
     dns_by_device: list[tuple[str, tuple[Identity, ...]]] = []
+    dns_full_by_device: list[tuple[str, tuple[Identity, ...]]] = []
 
     devices = lab.devices
     for dev in devices:
@@ -741,22 +764,28 @@ def inventory(
         for family in SERVICE_FAMILIES:
             for rec in _service_records(view, family):
                 families[family.name].append((model, _record_identity(family.name, rec)))
-        zone = tuple(
-            zone_identity(_record_identity("dns_records", rec))
+        full_dns = tuple(
+            _record_identity("dns_records", rec)
             for rec in _service_records(view, _FAMILY_BY_NAME["dns_records"])
         )
+        zone = tuple(zone_identity(ident) for ident in full_dns)
         # Only devices that actually hold records count as DNS servers:
         # templates ship <DNS_SERVER><ENABLED>1</ENABLED> on appliances that
         # serve no zone at all, and those empty shells are not replicas.
         if zone:
             dns_by_device.append((dev.name, zone))
+            dns_full_by_device.append((dev.name, full_dns))
 
-    def dedup(family: str, pairs: Iterable[tuple[str, Identity]]) -> DedupCount:
+    def dedup(family: str, pairs: Sequence[tuple[str, Identity]]) -> DedupCount:
         entries = tuple(ident for _, ident in pairs)
-        leftover_ids = frozenset(
-            ident for model, ident in pairs if template.is_leftover(model, family, ident)
+        mask = tuple(template.is_leftover(model, family, ident) for model, ident in pairs)
+        leftover_ids = frozenset(ident for ident, flag in zip(entries, mask) if flag)
+        return DedupCount(
+            family=family,
+            items=entries,
+            leftover_identities=leftover_ids,
+            leftover_mask=mask,
         )
-        return DedupCount(family=family, items=entries, leftover_identities=leftover_ids)
 
     return ServiceInventory(
         device_names=DedupCount("device_names", tuple(names)),
@@ -768,6 +797,7 @@ def inventory(
         ftp_accounts=dedup("ftp_accounts", families["ftp_accounts"]),
         config_lines=_config_line_stats(devices),
         dns_records_by_device=tuple(dns_by_device),
+        dns_full_records_by_device=tuple(dns_full_by_device),
     )
 
 
@@ -833,6 +863,18 @@ def _strip_leftover_records(
     engine: ElementView, model: str, template: TemplateLeftovers
 ) -> dict[str, int]:
     removed: dict[str, int] = {}
+    # Snapshot which DHCPv4 port bindings held pools before stripping leftovers
+    # so clean/empty bindings are never deleted unless leftover pools were stripped from them.
+    bindings_with_pools: set[int] = set()
+    for assoc_ports in _scoped_containers(
+        engine, "ASSOCIATED_PORTS", ("DHCP_SERVERS", "DHCP_SERVER")
+    ):
+        for binding in [
+            c for c in assoc_ports.element_children() if c.tag == "ASSOCIATED_PORT"
+        ]:
+            if _service_records(binding, _FAMILY_BY_NAME["dhcp_pools"]):
+                bindings_with_pools.add(_view_id(binding))
+
     for family in SERVICE_FAMILIES:
         known = template.for_model(model).get(family.name, frozenset())
         if not known:
@@ -847,16 +889,19 @@ def _strip_leftover_records(
                 n += 1
         if n:
             removed[family.name.replace("_", "-")] = n
-    # a DHCPv4 port binding whose pools are all gone is itself a leftover shell
-    for assoc_ports in _scoped_containers(
-        engine, "ASSOCIATED_PORTS", ("DHCP_SERVERS", "DHCP_SERVER")
-    ):
-        for binding in [
-            c for c in assoc_ports.element_children() if c.tag == "ASSOCIATED_PORT"
-        ]:
-            if not _service_records(binding, _FAMILY_BY_NAME["dhcp_pools"]):
-                assoc_ports.remove(binding)
-                removed["dhcp-port-bindings"] = removed.get("dhcp-port-bindings", 0) + 1
+    # A DHCPv4 port binding whose leftover pools were all stripped is itself a leftover shell.
+    if removed.get("dhcp-pools"):
+        for assoc_ports in _scoped_containers(
+            engine, "ASSOCIATED_PORTS", ("DHCP_SERVERS", "DHCP_SERVER")
+        ):
+            for binding in [
+                c for c in assoc_ports.element_children() if c.tag == "ASSOCIATED_PORT"
+            ]:
+                if _view_id(binding) in bindings_with_pools and not _service_records(
+                    binding, _FAMILY_BY_NAME["dhcp_pools"]
+                ):
+                    assoc_ports.remove(binding)
+                    removed["dhcp-port-bindings"] = removed.get("dhcp-port-bindings", 0) + 1
     # runtime state is never authored at generation time
     for rule in _RUNTIME_RULES:
         for label, n in _strip_by_rules(engine, (rule,)).items():
@@ -1095,7 +1140,6 @@ def validate_lab(
                 )
             )
 
-    zone_sets: list[frozenset[Identity]] = []
     for device_name, zone in inv.dns_records_by_device:
         seen: dict[Identity, int] = {}
         for key in zone:
@@ -1109,7 +1153,8 @@ def validate_lab(
                         f"DNS record {format_identity(key)} occurs {n} times on {device_name}",
                     )
                 )
-        zone_sets.append(frozenset(zone))
+    dns_sets_src = inv.dns_full_records_by_device or inv.dns_records_by_device
+    zone_sets = [frozenset(recs) for _, recs in dns_sets_src]
     if len(zone_sets) > 1 and any(z != zone_sets[0] for z in zone_sets[1:]):
         findings.append(
             Finding(
@@ -1122,9 +1167,7 @@ def validate_lab(
 
     for family, count in sorted(inv.families.items()):
         if count.leftover_instances:
-            examples = sorted(
-                {format_identity(i) for i in count.items if i in count.leftover_identities}
-            )
+            examples = sorted({format_identity(i) for i in count.leftover_items})
             findings.append(
                 Finding(
                     "fail",

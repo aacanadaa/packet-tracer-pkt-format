@@ -81,16 +81,26 @@ class GradeReport:
     pass_threshold: float = 100.0
     feedback: str = ""
     elapsed_ms: float = 0.0
+    error: str = ""
 
     @property
     def percentage(self) -> float:
+        if self.error:
+            return 0.0
         if self.points_possible <= 0:
             return 100.0
         return round((self.points_earned / self.points_possible) * 100.0, 2)
 
     @property
     def passed(self) -> bool:
-        return self.percentage + 1e-9 >= self.pass_threshold
+        if self.error:
+            return False
+        if self.points_possible <= 0:
+            return len(self.items) > 0
+        if self.pass_threshold >= 100.0:
+            return self.points_earned >= self.points_possible
+        raw_pct = (self.points_earned / self.points_possible) * 100.0
+        return raw_pct + 1e-9 >= self.pass_threshold
 
     @property
     def items_passed(self) -> int:
@@ -109,7 +119,7 @@ class GradeReport:
         return tuple(it for it in self.items if it.passed)
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "target": self.target,
             "mode": self.mode,
             "passed": self.passed,
@@ -124,8 +134,13 @@ class GradeReport:
             "devices": [d.as_dict() for d in self.devices],
             "items": [it.as_dict() for it in self.items],
         }
+        if self.error:
+            payload["error"] = self.error
+        return payload
 
     def summary(self, *, show_passed: bool = False) -> str:
+        if self.error:
+            return f"{self.target}: ERROR  {self.error} ({self.elapsed_ms:.1f} ms)"
         status = "PASS" if self.passed else "FAIL"
         lines = [
             f"{self.target}: {status}  {self.percentage:.1f}% "
@@ -201,6 +216,10 @@ class _IfaceState:
     ip: str = ""
     mask: str = ""
     ipv6: str = ""
+    ipv6_link_local: str = ""
+    ipv6_addresses: list[str] = field(default_factory=list)
+    ipv6_enabled: bool = False
+    secondary_ips: list[tuple[str, str]] = field(default_factory=list)
     shutdown: bool = True
     has_shutdown_cmd: bool = False
     description: str = ""
@@ -208,6 +227,7 @@ class _IfaceState:
     access_vlan: str = "1"
     native_vlan: str = "1"
     voice_vlan: str = "0"
+    trunk_allowed_vlans: str = ""
     encap_dot1q: str = ""
     clock_rate: str = ""
     access_group_in: str = ""
@@ -243,6 +263,15 @@ class _DeviceState:
     aaa_clients: dict[str, str]
     custom_vars: dict[str, str]
     flat_props: dict[str, str]
+    ipv6_default_gateway: str = ""
+    ipv6_dns_server: str = ""
+    ipv6_static_routes: set[tuple[str, str]] = field(default_factory=set)
+    bgp_as: str = ""
+    bgp_router_id: str = ""
+    bgp_neighbors: dict[str, str] = field(default_factory=dict)
+    bgp_networks: set[tuple[str, str]] = field(default_factory=set)
+    eigrp_networks: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
+    vtp_domain: str = ""
     syslog_servers: list[str] = field(default_factory=list)
     ntp_servers: list[str] = field(default_factory=list)
     dhcp_excluded: list[tuple[str, str]] = field(default_factory=list)

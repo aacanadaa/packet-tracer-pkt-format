@@ -17,10 +17,10 @@ Every router and switch gets a real IOS running configuration (hostnames,
 interface addresses, OSPF adjacencies, VLAN definitions, DHCP pools, serial
 clock rates), and every end device gets an IP.
 
-    python3 tools/build_large_topology.py --out large_campus.pkt [--devices N] [--prune-seed]
+    python3 tools/build_large_topology.py --out large_campus.pkt [--clients N] [--prune-seed]
 
-Without --prune-seed the devices inherited from tools/network_seed.xml (SW1, R1,
-R2, PC-A, PC-B, Server, Power Distribution Device0) stay in the file; with it
+Without --prune-seed the devices inherited from src/pkt_core/data/network_seed.xml
+(SW1, R1, R2, PC-A, PC-B, Server, Power Distribution Device0) stay in the file; with it
 the output contains only the generated topology.
 
 The output is a genuine Packet Tracer file: it round-trips byte-exactly
@@ -252,7 +252,7 @@ def build(out_path: Path, clients_per_access: int, prune_seed: bool = False) -> 
         lab.link(ids["dist1"], f"FastEthernet0/{3 + i}", ids[f"srv{i}"], "FastEthernet0")
 
     # ---------------- clients ----------------
-    host_n = 20
+    site_host_n: dict[int, int] = {}
     for site, branch in access_specs:
         for n in range(clients_per_access):
             key = f"pc{site}{branch}{n}"
@@ -260,11 +260,13 @@ def build(out_path: Path, clients_per_access: int, prune_seed: bool = False) -> 
             name = f"{'PC' if n % 2 == 0 else 'LT'}-S{site}{branch}-{n}"
             x = 100 + (site - 1) * 420 + (branch - 1) * 190 + (n % 2) * 70
             y = 760 + (n // 2) * 130
+            host_n = site_host_n.get(site, 20)
+            site_host_n[site] = host_n + 1
             ip = host_ip(site, 10 * site + 1, host_n)
             add(key, model, name, x, y,
                 pc_ip=(ip, "255.255.255.0", f"10.{site}.{10 * site + 1}.1"))
             lab.link(ids[f"acc{site}{branch}"], f"FastEthernet0/{1 + n}", ids[key],
-                     "FastEthernet0" if model == "PC-PT" else "FastEthernet0")
+                     "FastEthernet0")
 
     # ---------------- wireless ----------------
     for site in (1, 2):
@@ -291,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--clients", type=int, default=2,
                     help="clients per access switch (default 2)")
     ap.add_argument("--prune-seed", action="store_true",
-                    help="drop the devices inherited from tools/network_seed.xml")
+                    help="drop the devices inherited from src/pkt_core/data/network_seed.xml")
     args = ap.parse_args(argv)
     n = build(args.out, args.clients, prune_seed=args.prune_seed)
     print(f"wrote {args.out} with {n} devices")

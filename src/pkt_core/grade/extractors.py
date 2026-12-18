@@ -20,12 +20,23 @@ from pkt_core.models.network import Device
 from pkt_core.xml.nodes import unescape_xml_text
 
 _IFACE_RE = re.compile(r"^interface\s+(\S+)\s*$", re.I)
-_IP_ADDR_RE = re.compile(r"^ip\s+address\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)(?:\s+secondary)?\s*$", re.I)
-_IPV6_ADDR_RE = re.compile(r"^ipv6\s+address\s+(\S+)\s*$", re.I)
+_IP_ADDR_RE = re.compile(
+    r"^ip\s+address\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)(?:\s+(secondary))?\s*$",
+    re.I,
+)
+_IPV6_ADDR_RE = re.compile(
+    r"^ipv6\s+address\s+(\S+)(?:\s+(eui-64|link-local))?\s*$",
+    re.I,
+)
 _HOSTNAME_RE = re.compile(r"^hostname\s+(\S+)\s*$", re.I)
 _DEFAULT_GW_RE = re.compile(r"^ip\s+default-gateway\s+(\S+)\s*$", re.I)
+_IPV4_LIT_RE = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
 _IP_ROUTE_RE = re.compile(
-    r"^ip\s+route\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)\s+(\S+)(?:\s+\d+)?\s*$",
+    r"^ip\s+route\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)\s+(\S+)(?:\s+(.*))?$",
+    re.I,
+)
+_IPV6_ROUTE_RE = re.compile(
+    r"^ipv6\s+route\s+(\S+)\s+(\S+)(?:\s+(.*))?$",
     re.I,
 )
 _VLAN_DECL_RE = re.compile(r"^vlan\s+(\d+)\s*$", re.I)
@@ -34,10 +45,23 @@ _OSPF_NET_RE = re.compile(
     r"^network\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)\s+area\s+(\S+)\s*$",
     re.I,
 )
+_BGP_NEIGHBOR_RE = re.compile(r"^neighbor\s+(\S+)\s+remote-as\s+(\d+)\s*$", re.I)
+_BGP_NETWORK_RE = re.compile(
+    r"^network\s+(\d+\.\d+\.\d+\.\d+)(?:\s+mask\s+(\d+\.\d+\.\d+\.\d+))?\s*$",
+    re.I,
+)
+_EIGRP_NET_RE = re.compile(
+    r"^network\s+(\d+\.\d+\.\d+\.\d+)(?:\s+(\d+\.\d+\.\d+\.\d+))?\s*$",
+    re.I,
+)
 _SW_MODE_RE = re.compile(r"^switchport\s+mode\s+(\S+)\s*$", re.I)
 _SW_ACCESS_RE = re.compile(r"^switchport\s+access\s+vlan\s+(\d+)\s*$", re.I)
 _SW_NATIVE_RE = re.compile(r"^switchport\s+trunk\s+native\s+vlan\s+(\d+)\s*$", re.I)
 _SW_VOICE_RE = re.compile(r"^switchport\s+voice\s+vlan\s+(\d+)\s*$", re.I)
+_SW_TRUNK_ALLOWED_RE = re.compile(
+    r"^switchport\s+trunk\s+allowed\s+vlan\s+(add\s+)?(.+)$",
+    re.I,
+)
 _DESC_RE = re.compile(r"^description\s+(.+)$", re.I)
 _CLOCK_RE = re.compile(r"^clock\s+rate\s+(\d+)\s*$", re.I)
 _ENCAP_DOT1Q_RE = re.compile(r"^encapsulation\s+dot1Q\s+(\d+)(?:\s+native)?\s*$", re.I)
@@ -89,20 +113,25 @@ _LOG_LEVEL_MAP: dict[str, str] = {
     "debugging": "7",
 }
 
+_PORT_CANON_RE: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^(?:ten(?:g(?:ig(?:abitethernet)?)?)?|te)(\d.*)$", re.I), "TenGigabitEthernet"),
+    (re.compile(r"^(?:gig(?:abitethernet)?|gi)(\d.*)$", re.I), "GigabitEthernet"),
+    (re.compile(r"^(?:fast(?:ethernet)?|fa)(\d.*)$", re.I), "FastEthernet"),
+    (re.compile(r"^(?:eth(?:ernet)?)(\d.*)$", re.I), "Ethernet"),
+    (re.compile(r"^(?:ser(?:ial)?|se)(\d.*)$", re.I), "Serial"),
+    (re.compile(r"^(?:loop(?:back)?|lo)(\d.*)$", re.I), "Loopback"),
+    (re.compile(r"^(?:vl(?:an?)?)(\d.*)$", re.I), "Vlan"),
+    (re.compile(r"^(?:po(?:rt-channel)?)(\d.*)$", re.I), "Port-channel"),
+    (re.compile(r"^(?:tu(?:nnel)?)(\d.*)$", re.I), "Tunnel"),
+)
+
 
 def _canonical_port_name(raw: str) -> str:
     s = raw.strip()
-    for short, full in (
-        ("Gig0/", "GigabitEthernet0/"),
-        ("Gi0/", "GigabitEthernet0/"),
-        ("Fa0/", "FastEthernet0/"),
-        ("Eth0/", "Ethernet0/"),
-        ("Se0/", "Serial0/"),
-        ("Lo", "Loopback"),
-        ("Vl", "Vlan"),
-    ):
-        if s.startswith(short) and not s.startswith(full):
-            return full + s[len(short) :]
+    for pat, full in _PORT_CANON_RE:
+        m = pat.match(s)
+        if m:
+            return full + m.group(1)
     return s
 
 
@@ -112,7 +141,7 @@ def _declared_interfaces(rc_lines: Sequence[bytes]) -> set[str]:
     for raw_line in rc_lines:
         if raw_line.startswith(b" "):
             continue
-        m = _IFACE_RE.match(raw_line.decode("utf-8", "replace").strip())
+        m = _IFACE_RE.match(unescape_xml_text(raw_line.decode("utf-8", "replace")).strip())
         if m:
             names.add(_canonical_port_name(m.group(1)))
     return names
@@ -171,6 +200,58 @@ def _extract_network_state(net: Network | None) -> dict[str, _DeviceState]:
     return out
 
 
+def _extract_port_ipv6_addrs(port_el: object) -> list[str]:
+    """Extract global IPv6 address strings from a ``<PORT>`` element's ``<IPV6_ADDRESSES>``."""
+    from pkt_core.xml.nodes import XmlElement
+
+    if not isinstance(port_el, XmlElement):
+        return []
+    box = port_el.find("IPV6_ADDRESSES")
+    if box is None:
+        return []
+    addrs: list[str] = []
+    for entry in box.find_all("IPV6_ADDRESS"):
+        addr_el = entry.find("ADDRESS")
+        pref_el = entry.find("PREFIX")
+        addr_val = addr_el.text.strip() if addr_el is not None else entry.text.strip()
+        pref_val = pref_el.text.strip() if pref_el is not None else ""
+        if addr_val:
+            full = f"{addr_val}/{pref_val}" if (pref_val and "/" not in addr_val) else addr_val
+            if full not in addrs:
+                addrs.append(full)
+    if not addrs:
+        raw_txt = box.text.strip()
+        if raw_txt:
+            for tok in re.split(r"[\s,;]+", raw_txt):
+                if tok and ":" in tok and tok not in addrs:
+                    addrs.append(tok)
+    return addrs
+
+
+def _parse_ipv4_route_nexthop(first_tok: str, rest: str | None) -> str:
+    """Normalise an IOS ``ip route`` next-hop (IP, exit interface, or both)."""
+    if _IPV4_LIT_RE.match(first_tok):
+        return first_tok
+    iface = _canonical_port_name(first_tok)
+    if rest:
+        extra = rest.strip().split()
+        if extra and _IPV4_LIT_RE.match(extra[0]):
+            return f"{iface} {extra[0]}"
+    return iface
+
+
+def _parse_ipv6_route_nexthop(first_tok: str, rest: str | None) -> str:
+    """Normalise an IOS ``ipv6 route`` next-hop (IPv6 addr, exit interface, or both)."""
+    if ":" in first_tok:
+        return first_tok
+    iface = _canonical_port_name(first_tok)
+    if rest:
+        extra = rest.strip().split()
+        if extra and ":" in extra[0]:
+            return f"{iface} {extra[0]}"
+    return iface
+
+
 def _extract_device_state(
     dev: Device,
     peers: Mapping[str, tuple[str, str, str]],
@@ -178,6 +259,7 @@ def _extract_device_state(
     ifaces: dict[str, _IfaceState] = {}
     vlans: dict[str, str] = {"1": "default"}
     static_routes: set[tuple[str, str, str]] = set()
+    ipv6_static_routes: set[tuple[str, str]] = set()
     ospf_networks: dict[str, set[tuple[str, str, str]]] = {}
     ospf_networks_ordered: dict[str, list[tuple[str, str, str]]] = {}
     dhcp_pools: dict[str, tuple[str, str, str]] = {}
@@ -190,12 +272,47 @@ def _extract_device_state(
     hostname = dev.name
     eng_gw = ""
     has_eng_gw_tag = False
+    ipv6_default_gw = ""
+    ipv6_dns_srv = ""
+    dns_srv = ""
+    vtp_domain = ""
     server_dhcp_enabled = False
     if dev.engine is not None:
         gw_el = dev.engine.find("GATEWAY")
         if gw_el is not None:
             has_eng_gw_tag = True
             eng_gw = gw_el.text.strip()
+        gw6_el = dev.engine.find("GATEWAYV6")
+        if gw6_el is not None:
+            gw6_val = gw6_el.text.strip()
+            if gw6_val and gw6_val != "::":
+                ipv6_default_gw = gw6_val
+        dns_cli_el = dev.engine.find("DNS_CLIENT")
+        if dns_cli_el is not None:
+            srv_ip_el = dns_cli_el.find("SERVER_IP")
+            if srv_ip_el is not None:
+                val = srv_ip_el.text.strip()
+                if val and val != "0.0.0.0":
+                    dns_srv = val
+            srv_v6_el = dns_cli_el.find("SERVER_IPV6")
+            if srv_v6_el is not None:
+                val6 = srv_v6_el.text.strip()
+                if val6 and val6 != "::":
+                    ipv6_dns_srv = val6
+        vlans_el = dev.engine.find("VLANS")
+        if vlans_el is not None:
+            for v_el in vlans_el.find_all("VLAN"):
+                vnum = (v_el.get("number") or "").strip()
+                if vnum:
+                    vname = (v_el.get("name") or "").strip()
+                    vlans[vnum] = vname or f"VLAN{vnum.zfill(4)}"
+        vtp_el = dev.engine.find("VTP")
+        if vtp_el is not None:
+            dom_el = vtp_el.find("DOMAIN_NAME")
+            if dom_el is not None:
+                dom_val = dom_el.text.strip()
+                if dom_val:
+                    vtp_domain = dom_val
         for el in dev.engine.iter_elements():
             if el.tag == "DHCP_SERVER":
                 en = el.find("ENABLED")
@@ -203,7 +320,6 @@ def _extract_device_state(
                     server_dhcp_enabled = True
                     break
     default_gw = eng_gw if has_eng_gw_tag else dev.gateway
-    dns_srv = ""
     enable_secret = False
     enable_secret_val = ""
     ip_routing = dev.kind.lower() in ("router", "multilayerswitch")
@@ -213,7 +329,6 @@ def _extract_device_state(
     ntp_auth = False
     ntp_cal = False
     ssh_ver = ""
-    vtp_domain = ""
     stp_rstp = False
     trap_debug = ""
     ts_log = ""
@@ -240,6 +355,9 @@ def _extract_device_state(
     bgp_router_id = ""
     bgp_log_nbr = False
     bgp_no_sync = False
+    bgp_neighbors: dict[str, str] = {}
+    bgp_networks: set[tuple[str, str]] = set()
+    eigrp_networks: dict[str, set[tuple[str, str]]] = {}
 
     # 1. Hardware / end-device XML ports.  A <PORT> carries no interface name,
     #    so one is guessed from its media type, and a guess must never invent
@@ -271,11 +389,21 @@ def _extract_device_state(
         if cfg.dhcp_enabled:
             dhcp_enabled = True
         has_ip = bool(cfg.ip_address and cfg.ip_address != "0.0.0.0")
-        if guess_name and (has_ip or (is_end_device and cfg.dhcp_enabled)):
+        port_v6_addrs = _extract_port_ipv6_addrs(p.element) if is_end_device else []
+        has_v6 = bool(port_v6_addrs)
+        if guess_name and (has_ip or has_v6 or (is_end_device and cfg.dhcp_enabled)):
             st = ifaces.setdefault(guess_name, _IfaceState(name=guess_name))
             if has_ip:
                 st.ip = cfg.ip_address
                 st.mask = cfg.subnet_mask
+            if port_v6_addrs:
+                st.ipv6 = port_v6_addrs[0]
+                st.ipv6_addresses = list(port_v6_addrs)
+                st.ipv6_enabled = True
+            if is_end_device and cfg.ipv6_enabled:
+                st.ipv6_enabled = True
+            if is_end_device and cfg.ipv6_link_local:
+                st.ipv6_link_local = cfg.ipv6_link_local
             st.shutdown = not p.power
             st.dhcp_enabled = cfg.dhcp_enabled
             if host_nic is None:
@@ -284,6 +412,17 @@ def _extract_device_state(
             default_gw = cfg.gateway
         if cfg.dns and cfg.dns != "0.0.0.0" and not dns_srv:
             dns_srv = cfg.dns
+        if is_end_device:
+            pgw6_el = p.element.find("IPV6_PORT_GATEWAY")
+            if pgw6_el is not None and not ipv6_default_gw:
+                val = pgw6_el.text.strip()
+                if val and val != "::":
+                    ipv6_default_gw = val
+            pdns6_el = p.element.find("IPV6_PORT_DNS")
+            if pdns6_el is not None and not ipv6_dns_srv:
+                val = pdns6_el.text.strip()
+                if val and val != "::":
+                    ipv6_dns_srv = val
     # Also alias FastEthernet0 for single-NIC hosts, but only where it exists
     if is_end_device and host_nic is not None and fa_idx > 0:
         ifaces.setdefault("FastEthernet0", host_nic)
@@ -305,7 +444,7 @@ def _extract_device_state(
         dhcp_gw = ""
 
         for raw_line in rc_lines:
-            line = raw_line.decode("utf-8", "replace")
+            line = unescape_xml_text(raw_line.decode("utf-8", "replace"))
             s = line.strip()
             if not s or s == "!":
                 continue
@@ -340,7 +479,13 @@ def _extract_device_state(
                     continue
                 m = _IP_ROUTE_RE.match(s)
                 if m:
-                    static_routes.add((m.group(1), m.group(2), m.group(3)))
+                    nh = _parse_ipv4_route_nexthop(m.group(3), m.group(4))
+                    static_routes.add((m.group(1), m.group(2), nh))
+                    continue
+                m = _IPV6_ROUTE_RE.match(s)
+                if m:
+                    nh6 = _parse_ipv6_route_nexthop(m.group(2), m.group(3))
+                    ipv6_static_routes.add((m.group(1), nh6))
                     continue
                 m = _VLAN_DECL_RE.match(s)
                 if m:
@@ -355,6 +500,8 @@ def _extract_device_state(
                         ospf_pids.add(cur_router_id)
                     elif cur_router_proto == "bgp":
                         bgp_as = cur_router_id
+                    elif cur_router_proto == "eigrp":
+                        eigrp_networks.setdefault(cur_router_id, set())
                     continue
                 if low_s.startswith("ip dhcp pool "):
                     cur_dhcp_pool = s.split(None, 3)[3].strip()
@@ -541,14 +688,27 @@ def _extract_device_state(
                     continue
                 m = _IP_ADDR_RE.match(s)
                 if m:
-                    cur_iface.ip = m.group(1)
-                    cur_iface.mask = m.group(2)
+                    if m.group(3):
+                        cur_iface.secondary_ips.append((m.group(1), m.group(2)))
+                    else:
+                        cur_iface.ip = m.group(1)
+                        cur_iface.mask = m.group(2)
+                    continue
+                if low_s == "ipv6 enable":
+                    cur_iface.ipv6_enabled = True
                     continue
                 m = _IPV6_ADDR_RE.match(s)
                 if m:
                     addr = m.group(1)
-                    if not addr.upper().startswith("FE80:"):
-                        cur_iface.ipv6 = addr
+                    flag = (m.group(2) or "").lower()
+                    cur_iface.ipv6_enabled = True
+                    if flag == "link-local" or addr.upper().startswith("FE80:"):
+                        cur_iface.ipv6_link_local = addr
+                    else:
+                        if not cur_iface.ipv6:
+                            cur_iface.ipv6 = addr
+                        if addr not in cur_iface.ipv6_addresses:
+                            cur_iface.ipv6_addresses.append(addr)
                     continue
                 if low_s == "ip nat inside":
                     cur_iface.nat_mode = "1"
@@ -576,6 +736,14 @@ def _extract_device_state(
                 m = _SW_VOICE_RE.match(s)
                 if m:
                     cur_iface.voice_vlan = m.group(1)
+                    continue
+                m = _SW_TRUNK_ALLOWED_RE.match(s)
+                if m:
+                    spec = m.group(2).strip()
+                    if m.group(1) and cur_iface.trunk_allowed_vlans:
+                        cur_iface.trunk_allowed_vlans = f"{cur_iface.trunk_allowed_vlans},{spec}"
+                    else:
+                        cur_iface.trunk_allowed_vlans = spec
                     continue
                 m = _DESC_RE.match(s)
                 if m:
@@ -607,6 +775,7 @@ def _extract_device_state(
                     if len(parts) >= 5 and parts[3].lower() == "area":
                         cur_iface.ospf_process = parts[2]
                         cur_iface.ospf_area = parts[4]
+                        ospf_pids.add(parts[2])
                     continue
             elif cur_vlan is not None:
                 if s.lower().startswith("name "):
@@ -643,7 +812,9 @@ def _extract_device_state(
                         pname = _canonical_port_name(parts[2])
                         ospf_passive_ifaces.setdefault(cur_router_id, {})[pname] = False
                     continue
-                if low_s == "default-information originate":
+                if low_s == "default-information originate" or low_s.startswith(
+                    "default-information originate "
+                ):
                     ospf_default_info[cur_router_id] = True
                     continue
             elif cur_router_proto == "bgp":
@@ -651,6 +822,10 @@ def _extract_device_state(
                 m = _ROUTER_ID_RE.match(s)
                 if m:
                     bgp_router_id = m.group(1)
+                elif (mnbr := _BGP_NEIGHBOR_RE.match(s)) is not None:
+                    bgp_neighbors[mnbr.group(1)] = mnbr.group(2)
+                elif (mnet := _BGP_NETWORK_RE.match(s)) is not None:
+                    bgp_networks.add((mnet.group(1), mnet.group(2) or ""))
                 elif low_s == "bgp log-neighbor-changes":
                     bgp_log_nbr = True
                 elif low_s == "no bgp log-neighbor-changes":
@@ -659,6 +834,12 @@ def _extract_device_state(
                     bgp_no_sync = True
                 elif low_s == "synchronization":
                     bgp_no_sync = False
+            elif cur_router_proto == "eigrp":
+                m = _EIGRP_NET_RE.match(s)
+                if m:
+                    eigrp_networks.setdefault(cur_router_id, set()).add(
+                        (m.group(1), m.group(2) or "")
+                    )
             elif cur_dhcp_pool:
                 low = s.lower()
                 pinfo = dhcp_pool_infos[cur_dhcp_pool]
@@ -720,15 +901,15 @@ def _extract_device_state(
             dhcp_pools[cur_dhcp_pool] = (dhcp_net, dhcp_mask, dhcp_gw)
 
     # PT saves `show running-config` output, which prints `shutdown` but never
-    # `no shutdown`: a declared interface is up unless shut down (or, for Vlan1,
-    # configured with an IP address and no `shutdown`; non-default SVIs require
-    # explicit `no shutdown`).
+    # `no shutdown`: a declared interface is up unless shut down (or, for SVIs,
+    # configured with an IPv4/IPv6 address and no `shutdown`).
     # Every interface on these kinds is config-declared (see the guessing above).
-    if kind in ("router", "switch", "multilayerswitch"):
+    if kind in ("router", "switch", "multilayerswitch", "asa"):
         for st in ifaces.values():
             if not st.has_shutdown_cmd and (
                 not st.name.lower().startswith("vlan")
-                or (st.name.lower() == "vlan1" and st.ip)
+                or bool(st.ip)
+                or bool(st.ipv6)
             ):
                 st.shutdown = False
 
@@ -772,6 +953,10 @@ def _extract_device_state(
         "NTP/Update Calendar": "1" if ntp_cal else "0",
         "STP/RSTP": "1" if stp_rstp else "0",
     }
+    if ipv6_default_gw:
+        flat["Default Gateway IPv6"] = ipv6_default_gw
+    if ipv6_dns_srv:
+        flat["DNS Server IPv6"] = ipv6_dns_srv
     if enable_secret_val:
         flat["Enable Secret"] = enable_secret_val
     if trap_debug:
@@ -852,6 +1037,14 @@ def _extract_device_state(
             flat["BGP/Router ID"] = bgp_router_id
         flat["BGP/Log Neighbor Changes"] = "1" if bgp_log_nbr else "0"
         flat["BGP/Synchronization"] = "0" if bgp_no_sync else "1"
+        for nbr_ip, remote_as in bgp_neighbors.items():
+            flat[f"BGP/Neighbors/{nbr_ip}"] = remote_as
+        for bnet, bmask in bgp_networks:
+            flat[f"BGP/Networks/{bnet}/{bmask}"] = f"{bnet} {bmask}".strip()
+    for asn, enets in eigrp_networks.items():
+        flat[f"EIGRP/{asn}/Autonomous System"] = asn
+        for enet, ewild in enets:
+            flat[f"EIGRP/{asn}/Networks/{enet}/{ewild}"] = f"{enet} {ewild}".strip()
     if is_end_device and "FastEthernet0" in ifaces:
         flat["Ports/FastEthernet0/Default Gateway"] = default_gw
 
@@ -874,6 +1067,20 @@ def _extract_device_state(
         flat[f"{prefix}/Access VLAN"] = st.access_vlan
         flat[f"{prefix}/Native VLAN"] = st.native_vlan
         flat[f"{prefix}/Voice Vlan"] = st.voice_vlan
+        flat[f"{prefix}/IPv6 Enable"] = "1" if st.ipv6_enabled else "0"
+        if st.ipv6:
+            flat[f"{prefix}/Ipv6 Address"] = st.ipv6
+        if st.ipv6_addresses:
+            flat[f"{prefix}/Ipv6 Addresses"] = "\n".join(st.ipv6_addresses)
+        if st.ipv6_link_local:
+            flat[f"{prefix}/Link Local"] = st.ipv6_link_local
+        if st.encap_dot1q:
+            flat[f"{prefix}/Encapsulation Dot1Q"] = st.encap_dot1q
+        if st.trunk_allowed_vlans:
+            flat[f"{prefix}/Trunk Allowed VLANs"] = st.trunk_allowed_vlans
+        if st.ospf_process:
+            flat[f"{prefix}/OSPF Process"] = st.ospf_process
+            flat[f"{prefix}/OSPF Area"] = st.ospf_area
         if st.nat_mode:
             flat[f"{prefix}/NAT"] = st.nat_mode
         for helper_ip in st.dhcp_relays:
@@ -927,6 +1134,15 @@ def _extract_device_state(
         aaa_clients=aaa_clients,
         custom_vars=custom_vars,
         flat_props=flat,
+        ipv6_default_gateway=ipv6_default_gw,
+        ipv6_dns_server=ipv6_dns_srv,
+        ipv6_static_routes=ipv6_static_routes,
+        bgp_as=bgp_as,
+        bgp_router_id=bgp_router_id,
+        bgp_neighbors=bgp_neighbors,
+        bgp_networks=bgp_networks,
+        eigrp_networks=eigrp_networks,
+        vtp_domain=vtp_domain,
         syslog_servers=syslog_servers,
         ntp_servers=ntp_servers,
         dhcp_excluded=dhcp_excluded,

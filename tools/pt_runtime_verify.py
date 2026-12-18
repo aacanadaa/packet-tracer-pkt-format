@@ -55,7 +55,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 
 REPO = Path(__file__).resolve().parent.parent
 for _p in (str(REPO / "src"), str(REPO), str(REPO / "tools")):
@@ -766,12 +766,10 @@ class Scrollbars:
         if horizontal:
             y = canvas.y + canvas.h + 4
             crop = f"{canvas.w}x8+{canvas.x}+{y}"
-            length = canvas.w
             origin = canvas.x
         else:
             x = canvas.x + canvas.w + 4
             crop = f"8x{canvas.h}+{x}+{canvas.y}"
-            length = canvas.h
             origin = canvas.y
         proc = run([magick, str(shot), "-crop", crop, "+repage", "txt:-"], timeout=120)
         # background of a scrollbar trough is a flat grey; the thumb is lighter
@@ -1965,7 +1963,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 pass
         xserver.stop()
 
-    ok = not ev.blockers and bool(ev.traffic)
     return finish(0 if not ev.blockers else 4)
 
 

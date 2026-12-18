@@ -23,17 +23,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final, Sequence
+from typing import Final, NamedTuple, Sequence
 
 from pkt_core.codec.qcompress import qcompress, quncompress
 from pkt_core.crypto.keys import FORMATS, FormatName, FormatSpec, get_format
-from pkt_core.crypto.primitives import eax_open, eax_seal, eax_verify
+from pkt_core.crypto.primitives import _eax_try_open, eax_open, eax_seal, eax_verify
 from pkt_core.crypto.stream import layer_a, layer_a_inverse, layer_b
 from pkt_core.errors import (
     FormatError,
     IntegrityError,
     PacketTracerError,
     TruncatedFileError,
+    UnsupportedCipherError,
 )
 
 __all__ = [
@@ -48,7 +49,9 @@ __all__ = [
 ]
 
 DEFAULT_FORMAT: FormatName = "pkt"
-_MIN_LEGACY_SIZE: Final[int] = 6
+#: Minimum size of a valid Qt qCompress payload: 4-byte length + 2-byte zlib
+#: header + 2-byte empty deflate block + 4-byte Adler-32 trailer.
+_MIN_LEGACY_SIZE: Final[int] = 12
 _MIN_MODERN_SIZE: Final[int] = 16
 
 
@@ -148,29 +151,127 @@ _ZLIB_MAGICS: Final[tuple[bytes, ...]] = (
     b"\x78\xda",
 )
 
+#: Guard against absurd allocations from a corrupt probe (mirrors qcompress).
+_MAX_LEGACY_PLAUSIBLE: Final[int] = (1 << 31) - 1
+_LEGACY_PROBE_LEN: Final[int] = 6
+
 
 def _looks_like_legacy(raw: bytes) -> bool:
-    """Cheap O(1) structural probe for the unencrypted PT 5.x family.
+    """Cheap O(1) structural pre-filter for the unencrypted PT 4.1–5.3.2 family.
 
     Family L is ``layer_b -> qCompress -> zlib``, so deobfuscating yields a
     4-byte big-endian uncompressed length followed by a zlib stream. Two checks
     gate it: a plausible length (0 included: an empty document) and a real zlib
-    magic. The length is then verified exactly during inflate, which is what
-    actually proves it.
+    magic. :func:`_try_legacy` then inflates the payload to prove validity.
     """
     n = len(raw)
     if n < _MIN_LEGACY_SIZE:
         return False
     # Only the first 6 bytes of layer_b(raw) are needed: raw[i] ^ ((n - i) & 0xFF)
-    head = bytes(raw[i] ^ ((n - i) & 0xFF) for i in range(_MIN_LEGACY_SIZE))
+    head = bytes(raw[i] ^ ((n - i) & 0xFF) for i in range(_LEGACY_PROBE_LEN))
     declared = int.from_bytes(head[:4], "big")
     if declared > _MAX_LEGACY_PLAUSIBLE:
         return False
     return head[4:6] in _ZLIB_MAGICS
 
 
-#: Guard against absurd allocations from a corrupt probe.
-_MAX_LEGACY_PLAUSIBLE: Final[int] = 1 << 31
+def _try_legacy(raw: bytes) -> tuple[bytes, bytes] | None:
+    """Validate ``raw`` as a legacy container and return ``(payload, xml)``."""
+    if not _looks_like_legacy(raw):
+        return None
+    payload = layer_b(raw)
+    try:
+        xml = quncompress(payload)
+    except PacketTracerError:
+        return None
+    return payload, xml
+
+
+class _Detected(NamedTuple):
+    name: FormatName
+    spec: FormatSpec
+    plaintext: bytes | None
+    legacy: tuple[bytes, bytes] | None
+
+
+def _detect_container(
+    raw: bytes,
+    candidates: Sequence[FormatName] | None = None,
+    *,
+    decoded_a: bytes | None = None,
+    decrypt: bool = False,
+) -> _Detected:
+    if candidates is not None:
+        resolved_candidates = [(name, _resolve_format(name)) for name in candidates]
+    else:
+        resolved_candidates = list(FORMATS.items())
+
+    allow_legacy = any(spec.is_legacy for _, spec in resolved_candidates)
+    has_modern = any(not spec.is_legacy for _, spec in resolved_candidates)
+    min_size = _MIN_LEGACY_SIZE if allow_legacy else _MIN_MODERN_SIZE
+    if len(raw) < min_size:
+        kind = "a container" if allow_legacy else "a modern container"
+        raise TruncatedFileError(
+            f"file is {len(raw)} bytes; {kind} needs at least {min_size} bytes"
+        )
+
+    tried: list[str] = []
+    skipped: list[str] = []
+    last_cipher_err: UnsupportedCipherError | None = None
+    if len(raw) >= _MIN_MODERN_SIZE and has_modern:
+        ct = decoded_a if decoded_a is not None else layer_a(raw)
+        for name, spec in resolved_candidates:
+            if spec.is_legacy:
+                continue
+            try:
+                if decrypt:
+                    pt = _eax_try_open(spec.cipher, spec.key, spec.iv, ct)
+                    if pt is not None:
+                        return _Detected(name=name, spec=spec, plaintext=pt, legacy=None)
+                else:
+                    if eax_verify(spec.cipher, spec.key, spec.iv, ct):
+                        return _Detected(name=name, spec=spec, plaintext=None, legacy=None)
+            except UnsupportedCipherError as exc:
+                skipped.append(name)
+                last_cipher_err = exc
+                continue
+            except PacketTracerError:
+                tried.append(name)
+                continue
+            tried.append(name)
+
+    if allow_legacy:
+        legacy_pair = _try_legacy(raw)
+        if legacy_pair is not None:
+            for name, spec in resolved_candidates:
+                if spec.is_legacy:
+                    return _Detected(name=name, spec=spec, plaintext=None, legacy=legacy_pair)
+        if candidates is not None:
+            tried.append("legacy")
+
+    if len(raw) < _MIN_MODERN_SIZE and has_modern:
+        if allow_legacy:
+            raise TruncatedFileError(
+                f"file is {len(raw)} bytes; it is not a legacy container, and a modern "
+                f"container needs at least {_MIN_MODERN_SIZE} bytes"
+            )
+        raise TruncatedFileError(
+            f"file is {len(raw)} bytes; a modern container needs at least {_MIN_MODERN_SIZE} bytes"
+        )
+
+    if skipped and not tried and last_cipher_err is not None:
+        raise last_cipher_err
+
+    parts: list[str] = []
+    if tried:
+        parts.append(f"tried: {', '.join(tried)}")
+    if skipped:
+        parts.append(f"skipped (unsupported cipher): {', '.join(skipped)}")
+    detail = "; ".join(parts) if parts else "no candidate formats"
+    raise FormatError(
+        f"no known format authenticated this file ({detail}). "
+        "See docs/FORMAT_SPECIFICATION.md"
+    )
 
 
 def _detect_format(
@@ -179,51 +280,7 @@ def _detect_format(
     *,
     decoded_a: bytes | None = None,
 ) -> FormatName:
-    if candidates is not None:
-        resolved_candidates = [(name, _resolve_format(name)) for name in candidates]
-    else:
-        resolved_candidates = list(FORMATS.items())
-
-    if len(raw) < _MIN_LEGACY_SIZE:
-        raise TruncatedFileError(
-            f"file is {len(raw)} bytes; a container needs at least {_MIN_LEGACY_SIZE} bytes"
-        )
-    tried: list[str] = []
-    if len(raw) >= _MIN_MODERN_SIZE:
-        ct = decoded_a if decoded_a is not None else layer_a(raw)
-        for name, spec in resolved_candidates:
-            if spec.is_legacy:
-                continue
-            try:
-                ok = eax_verify(spec.cipher, spec.key, spec.iv, ct)
-            except PacketTracerError:
-                tried.append(name)
-                continue
-            if ok:
-                return name
-            tried.append(name)
-
-    allow_legacy = any(spec.is_legacy for _, spec in resolved_candidates)
-    if allow_legacy:
-        if _looks_like_legacy(raw):
-            return "legacy"
-        if candidates is not None:
-            tried.append("legacy")
-
-    if len(raw) < _MIN_MODERN_SIZE and not allow_legacy:
-        raise TruncatedFileError(
-            f"file is {len(raw)} bytes; a modern container needs at least {_MIN_MODERN_SIZE} bytes"
-        )
-    if len(raw) < _MIN_MODERN_SIZE and candidates is None:
-        raise TruncatedFileError(
-            f"file is {len(raw)} bytes; it is not a legacy container, and a modern "
-            f"container needs at least {_MIN_MODERN_SIZE} bytes"
-        )
-
-    raise FormatError(
-        f"no known format authenticated this file (tried: {', '.join(tried)}). "
-        "See docs/FORMAT_SPECIFICATION.md"
-    )
+    return _detect_container(raw, candidates, decoded_a=decoded_a, decrypt=False).name
 
 
 def detect_format(
@@ -237,17 +294,19 @@ def detect_format(
     1. Try every modern flavour and accept the first whose **EAX tag verifies**
        (false-positive rate 2^-128).
     2. Otherwise, if the bytes deobfuscate into a valid qCompress payload,
-       classify as the **legacy** PT 5.x family.
+       classify as the **legacy** PT 4.1–5.3.2 family.
 
     Args:
         raw: The complete file bytes.
-        candidates: Modern formats to try, in order. Defaults to all of them.
+        candidates: Formats to try, in order. Defaults to all of them.
 
     Returns:
         The name of the detected flavour.
 
     Raises:
         TruncatedFileError: if the buffer is too short to be a container.
+        UnsupportedCipherError: if every requested modern candidate's cipher
+            is unavailable on the active backend and legacy did not match.
         FormatError: if nothing matches — the file is corrupt or not a container.
     """
     return _detect_format(raw, candidates)
@@ -289,17 +348,38 @@ def decode_bytes(
         )
 
     decoded_a: bytes | None = layer_a(raw) if len(raw) >= _MIN_MODERN_SIZE else None
-    if fmt is not None:
-        name = fmt
-    else:
+    if fmt is None:
         try:
-            name = _detect_format(raw, decoded_a=decoded_a)
+            detected = _detect_container(raw, decoded_a=decoded_a, decrypt=True)
         except FormatError:
             # A damaged file authenticates as nothing; unverified, assume the default.
             if verify_tag or decoded_a is None:
                 raise
             name = DEFAULT_FORMAT
-    spec = _resolve_format(name)
+            spec = _resolve_format(name)
+        else:
+            if detected.legacy is not None:
+                payload, xml = detected.legacy
+                return Container(
+                    xml=xml,
+                    format_name=detected.name,
+                    spec=detected.spec,
+                    raw=raw,
+                    payload=payload,
+                )
+            assert detected.plaintext is not None
+            payload = layer_b(detected.plaintext)
+            xml = quncompress(payload)
+            return Container(
+                xml=xml,
+                format_name=detected.name,
+                spec=detected.spec,
+                raw=raw,
+                payload=payload,
+            )
+    else:
+        name = fmt
+        spec = _resolve_format(name)
 
     if spec.is_legacy:
         # Family L: no AEAD, no byte reversal. layer_b is an involution, so the
@@ -313,13 +393,18 @@ def decode_bytes(
             f"file is {len(raw)} bytes; a modern container needs at least {_MIN_MODERN_SIZE} bytes"
         )
 
-    result = eax_open(spec.cipher, spec.key, spec.iv, decoded_a)
-    if verify_tag and not result.valid:
-        raise IntegrityError(
-            f"EAX tag mismatch for format {name!r} — the file is corrupt or is "
-            "not this flavour"
-        )
-    payload = layer_b(result.plaintext)
+    if verify_tag:
+        pt = _eax_try_open(spec.cipher, spec.key, spec.iv, decoded_a)
+        if pt is None:
+            raise IntegrityError(
+                f"EAX tag mismatch for format {name!r} — the file is corrupt or is "
+                "not this flavour"
+            )
+        plaintext = pt
+    else:
+        result = eax_open(spec.cipher, spec.key, spec.iv, decoded_a)
+        plaintext = result.plaintext
+    payload = layer_b(plaintext)
     xml = quncompress(payload)
     return Container(xml=xml, format_name=name, spec=spec, raw=raw, payload=payload)
 

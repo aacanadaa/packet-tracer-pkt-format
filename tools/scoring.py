@@ -22,6 +22,8 @@ values.
 `template_xml` is the decoded XML of any activity that already contains device
 nodes of the classes you need (a router activity for routers, etc.).
 """
+import json
+import os as _os
 import re
 import xml.etree.ElementTree as ET
 
@@ -548,9 +550,6 @@ def derive_from_network(answer_xml):
 # --------------------------------------------------------------------------- #
 # device-node "shape" library  (complete item nodes harvested from activities)
 # --------------------------------------------------------------------------- #
-import json
-import glob
-import os as _os
 
 
 def _model_of(comp_node):

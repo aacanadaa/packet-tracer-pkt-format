@@ -10,7 +10,7 @@ PIP ?= python3 -m pip
 PYTEST ?= python3 -m pytest
 REPO_ROOT := $(abspath $(CURDIR)/../..)
 
-.PHONY: help test wheel install develop bench fmt clean
+.PHONY: help test wheel install develop bench pytest clean
 
 help:
 	@echo "pkt_core_native targets:"
@@ -19,7 +19,7 @@ help:
 	@echo "  make install  - build the wheel and pip install it"
 	@echo "  make develop  - maturin develop (editable, needs an active venv)"
 	@echo "  make bench    - benchmark Rust vs libgcrypt vs pure Python"
-	@echo "  make pytest   - repo test suite with the accelerator forced"
+	@echo "  make pytest   - repo test suite with the installed accelerator"
 	@echo "  make clean    - remove build artefacts"
 
 # --no-default-features drops `extension-module`, which otherwise prevents the
@@ -40,7 +40,7 @@ bench:
 	python3 $(REPO_ROOT)/tools/bench_crypto_backends.py
 
 pytest:
-	PKT_CORE_BACKEND=rust $(PYTEST) $(REPO_ROOT)/tests
+	$(PYTEST) $(REPO_ROOT)/tests
 
 clean:
 	$(CARGO) clean

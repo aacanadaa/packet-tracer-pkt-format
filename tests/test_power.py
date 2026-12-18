@@ -230,6 +230,17 @@ def test_normalise_device_power_leaves_port_power_alone():
     assert new == blk  # nothing to do: device is on, port state untouched
 
 
+def test_normalise_device_power_replaces_self_closing_power():
+    blk = (b"<DEVICE><ENGINE><TYPE model=\"X\" customModel=\"\">Switch</TYPE>"
+           b"<NAME translate=\"true\">Switch0</NAME><POWER />"
+           b"<DESCRIPTION/></ENGINE></DEVICE>")
+    new, was_off = lab_api.normalise_device_power(blk)
+    assert was_off is True
+    assert b"<POWER>true</POWER>" in new
+    assert b"<POWER />" not in new
+    assert new.count(b"<POWER") == 1
+
+
 def test_harvest_models_normalises_and_reports(templates):
     """Both harvest paths share normalise_device_power(): no shipped template
     may carry a staged-off donor state, and re-normalising is a no-op."""

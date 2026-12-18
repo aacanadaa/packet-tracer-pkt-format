@@ -6,10 +6,10 @@
 make_scored_lab.py -- build a complete, scored Packet Tracer activity (`.pka`)
 entirely offline from the shipped libraries:
 
-    tools/network_seed.xml       network seed (physical scene + reusable devices)
-    tools/device_templates.json  137 device + 75 module templates (gzip+base64)
-    tools/device_shapes.json     scoring device-node shapes
-    tools/activity_skeleton.xml  activity wrapper skeleton
+    src/pkt_core/data/network_seed.xml       network seed (physical scene + reusable devices)
+    src/pkt_core/data/device_templates.json  137 device + 78 module templates (gzip+base64)
+    tools/device_shapes.json                 scoring device-node shapes
+    tools/activity_skeleton.xml              activity wrapper skeleton
 
 Default topology (or pass --spec JSON):
 
@@ -25,8 +25,8 @@ list of HTML pages (one instruction page per entry).  Without it the
 --instructions string is used as a single page.
 
 Flags:
-  --prune-seed   drop the devices inherited from tools/network_seed.xml from
-                 both the initial and the answer network (default: keep them)
+  --prune-seed   drop the devices inherited from src/pkt_core/data/network_seed.xml
+                 from both the initial and the answer network (default: keep them)
   --feedback S   overall completion message (default "Lab complete - well done!")
 
 The initial network has the topology with no configs; the answer network has the
@@ -40,8 +40,10 @@ import sys
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.dirname(HERE))
+REPO = os.path.dirname(HERE)
+for _p in (os.path.join(REPO, "src"), HERE, REPO):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 import activity                    # noqa: E402
 import lab_api                     # noqa: E402
 import scoring                     # noqa: E402
@@ -75,10 +77,10 @@ def build_network(seed, models, modules, spec, path, configured, prune_seed=Fals
             ios_config=(d.get("config") if configured else None),
             pc_ip=(d.get("pc_ip") if configured else None),
             install=d.get("install"))
-    for l in spec["links"]:
-        lab.link(ids[l["a"]], l["aport"], ids[l["b"]], l["bport"],
-                 kind=l.get("kind", "copper"),
-                 dce=(ids.get(l["dce"]) if l.get("dce") else None))
+    for link in spec["links"]:
+        lab.link(ids[link["a"]], link["aport"], ids[link["b"]], link["bport"],
+                 kind=link.get("kind", "copper"),
+                 dce=(ids.get(link["dce"]) if link.get("dce") else None))
     if path is not None:
         lab.save(path)
     return ET.tostring(lab.base, encoding="unicode")
@@ -92,7 +94,7 @@ def main():
                     default="<h3>Task</h3><p>Configure the network per the topology.</p>")
     ap.add_argument("--spec", help="JSON topology spec (default: R9-SW9-PC9)")
     ap.add_argument("--prune-seed", action="store_true",
-                    help="drop the devices inherited from tools/network_seed.xml")
+                    help="drop the devices inherited from src/pkt_core/data/network_seed.xml")
     ap.add_argument("--feedback", default="Lab complete - well done!",
                     help="overall completion feedback message")
     a = ap.parse_args()

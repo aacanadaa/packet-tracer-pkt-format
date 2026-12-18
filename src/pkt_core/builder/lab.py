@@ -61,7 +61,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Sequence
 from typing import NamedTuple
 
-from pkt_core.codec.container import decode, decode_bytes, encode
+from pkt_core.codec.container import decode, decode_bytes, encode, encode_bytes
 from pkt_core.resources import load_device_templates, load_network_seed
 
 _XML10_INVALID_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
@@ -89,7 +89,7 @@ def _iter_devices(xml: bytes) -> Iterator[re.Match[bytes]]:
 # engine-level <POWER> sits directly after <NAME> (child index 2 of <ENGINE>);
 # per-port <PORT><POWER> follows <TYPE> and must never be touched here.
 _ENG_POWER_RE = re.compile(
-    rb"(<NAME[^>]*>.*?</NAME>\s*)<POWER>([^<]*)</POWER>", re.S)
+    rb"(<NAME[^>]*>.*?</NAME>\s*)<POWER(?:\s*/>|>([^<]*)</POWER>)", re.S)
 _ENG_NAME_RE = re.compile(rb"(<NAME[^>]*>.*?</NAME>)", re.S)
 
 
@@ -107,7 +107,8 @@ def normalise_device_power(blk: bytes) -> tuple[bytes, bool]:
     state = {"off": False}
 
     def repl(m: re.Match[bytes]) -> bytes:
-        if m.group(2).strip().lower() != b"true":
+        val = m.group(2)
+        if val is None or val.strip().lower() != b"true":
             state["off"] = True
         return m.group(1) + b"<POWER>true</POWER>"
 
@@ -644,6 +645,33 @@ def _det_uuid(*parts: object) -> str:
 
 
 _SERIAL_PORT_TYPES: frozenset[str] = frozenset({"eSmartSerial", "eSerial"})
+_BASE_SAVE_REF_ID: int = 9_900_000_000_000_000_000
+_MAX_SAVE_REF_OFFSET: int = 1_000_000_000
+_GEN_MAC_RE: re.Pattern[str] = re.compile(r"^0212\.([0-9a-fA-F]{4})\.([0-9a-fA-F]{4})$")
+_TWO_WORD_IOS_VERBS: frozenset[str] = frozenset(
+    {
+        "ip",
+        "ipv6",
+        "clock",
+        "switchport",
+        "spanning-tree",
+        "crypto",
+        "standby",
+        "service-policy",
+        "channel-group",
+        "no",
+    }
+)
+
+
+def _ios_cmd_key(line: str) -> tuple[str, ...]:
+    """Return a normalized command key for interface-stanza line matching."""
+    tokens = line.strip().lower().split()
+    if not tokens:
+        return ()
+    if len(tokens) >= 2 and tokens[0] in _TWO_WORD_IOS_VERBS:
+        return (tokens[0], tokens[1])
+    return (tokens[0],)
 
 
 class Lab:
@@ -652,6 +680,8 @@ class Lab:
         seed: str | os.PathLike[str] | bytes | None = None,
         models: dict[str, bytes] | None = None,
         modules: dict[str, str] | None = None,
+        *,
+        layout: Layout | None = None,
     ) -> None:
         if seed is None:
             xml = load_network_seed()
@@ -681,6 +711,7 @@ class Lab:
         self.devs: ET.Element = devs
         self.models: dict[str, bytes] = dict(models)
         self.modules: dict[str, str] = dict(modules or {})
+        self._layout: Layout | None = layout
         self._pw: ET.Element | None = self.base.find("PHYSICALWORKSPACE")
         self._wsroot: ET.Element | None = self._pw.find("NODE") if self._pw is not None else None
         self._CID: str | None = None
@@ -710,6 +741,50 @@ class Lab:
         self._pos: int = 4
         self._mac: int = 0x2000
         self._els: dict[str, ET.Element] = {}
+        self._index_existing_devices(existing)
+
+    def _index_existing_devices(self, existing: Sequence[ET.Element]) -> None:
+        """Register seed devices and advance counters past any existing IDs/MACs/rack positions."""
+        for dev_el in existing:
+            eng = dev_el.find("ENGINE")
+            if eng is not None:
+                sid = (eng.findtext("SAVE_REF_ID") or "").strip()
+                if sid:
+                    self._els[sid] = dev_el
+                    if sid.startswith("save-ref-id:"):
+                        try:
+                            num = int(sid.split(":", 1)[1])
+                        except ValueError:
+                            num = -1
+                        if _BASE_SAVE_REF_ID <= num < _BASE_SAVE_REF_ID + _MAX_SAVE_REF_OFFSET:
+                            self._n = max(self._n, (num - _BASE_SAVE_REF_ID) + 1)
+                for tag in ("MACADDRESS", "BIA"):
+                    for mac_el in eng.iter(tag):
+                        m = _GEN_MAC_RE.match((mac_el.text or "").strip())
+                        if m:
+                            val = (int(m.group(1), 16) << 16) | int(m.group(2), 16)
+                            self._mac = max(self._mac, val)
+                if self._layout is not None:
+                    dname = (eng.findtext("NAME") or "").strip()
+                    ty = eng.find("TYPE")
+                    dmodel = (ty.get("model") or "") if ty is not None else ""
+                    lg = dev_el.find("WORKSPACE/LOGICAL")
+                    xs = lg.findtext("X") if lg is not None else None
+                    ys = lg.findtext("Y") if lg is not None else None
+                    if dname and xs is not None and ys is not None:
+                        try:
+                            self._layout.reserve(dname, dmodel, float(xs), float(ys))
+                        except ValueError:
+                            pass
+        ch = self._rack.find("CHILDREN")
+        if ch is not None:
+            for leaf_el in ch.findall("NODE"):
+                xs = leaf_el.findtext("X")
+                if xs is not None:
+                    try:
+                        self._pos = max(self._pos, int(float(xs)) + 6)
+                    except ValueError:
+                        pass
 
     # -- physical workspace helpers ---------------------------------------- #
     def _find_container(self, cid: str | None) -> tuple[ET.Element | None, str | None]:
@@ -783,11 +858,52 @@ class Lab:
         n = self._mac
         return "%04X.%04X.%04X" % (0x0212, (n >> 16) & 0xFFFF, n & 0xFFFF)
 
+    def _assign_unique_macs(self, el: ET.Element) -> None:
+        """Assign one fresh MAC per ``<PORT>`` so ``MACADDRESS == BIA``."""
+        visited: set[int] = set()
+        for pt in el.iter("PORT"):
+            mac_el = pt.find("MACADDRESS")
+            bia_el = pt.find("BIA")
+            if mac_el is not None or bia_el is not None:
+                mac = self._next_mac()
+                if mac_el is not None:
+                    mac_el.text = mac
+                    visited.add(id(mac_el))
+                if bia_el is not None:
+                    bia_el.text = mac
+                    visited.add(id(bia_el))
+        for tag in ("MACADDRESS", "BIA"):
+            for e in el.iter(tag):
+                if id(e) not in visited:
+                    e.text = self._next_mac()
+
     def device_names(self) -> list[str]:
         """Return the names of every device currently in the lab, in document
         order.  This includes the devices inherited from the seed network
         (e.g. SW1, R1, R2, PC-A, PC-B, Server) -- see prune_seed_devices()."""
         return [d.findtext("ENGINE/NAME") or "" for d in self.devs.findall("DEVICE")]
+
+    def device_id(self, name: str) -> str | None:
+        """Return the ``SAVE_REF_ID`` of the device named ``name``, or ``None``."""
+        for d in self.devs.findall("DEVICE"):
+            eng = d.find("ENGINE")
+            if eng is not None and (eng.findtext("NAME") or "") == name:
+                sid = (eng.findtext("SAVE_REF_ID") or "").strip()
+                return sid or None
+        return None
+
+    def _resolve_device_ref(self, ref: str) -> str:
+        """Accept either a ``save-ref-id:...`` or a device name."""
+        if ref in self._els:
+            return ref
+        sid = self.device_id(ref)
+        return sid if sid is not None else ref
+
+    def _require_device(self, dev_id: str) -> tuple[str, ET.Element]:
+        sid = self._resolve_device_ref(dev_id)
+        if sid not in self._els:
+            raise KeyError(dev_id)
+        return sid, self._els[sid]
 
     def _resolve_name(self, name: str, on_name_conflict: str) -> str:
         """Resolve `name` against the names already in use.
@@ -813,16 +929,87 @@ class Lab:
             n += 1
         return "%s(%d)" % (name, n)
 
-    def add_device(self, model: str, name: str, x: int = 100, y: int = 100,
-                   power: bool = True, ios_config: Sequence[str] | None = None,
-                   pc_ip: Sequence[str] | None = None, install: str | None = None,
-                   bay: int = 0, on_name_conflict: str = "raise",
-                   *, slot: int | None = None) -> str:
+    def _select_module_bay(
+        self,
+        el: ET.Element,
+        dev_id: str,
+        mod: ET.Element,
+        bay: int | None = None,
+        *,
+        slot: int | None = None,
+    ) -> ET.Element:
+        """Validate and return the target ``<SLOT>`` matching ``mod``'s slot type."""
+        eng = el.find("ENGINE")
+        if eng is None:
+            raise ValueError(f"{dev_id}: device has no <ENGINE>")
+        want_type = (mod.findtext("TYPE") or "").strip() or "eInterfaceCard"
+        all_bays = [
+            sl for sl in eng.iter("SLOT")
+            if (sl.findtext("TYPE") or "").strip() == want_type
+        ]
+        empties = [sl for sl in all_bays if sl.find("MODULE") is None]
+
+        if slot is not None:
+            if slot < 0 or slot >= len(all_bays):
+                raise ValueError(
+                    f"{dev_id}: slot {slot} out of range; the device has "
+                    f"{len(all_bays)} {want_type} bay(s)"
+                )
+            target = all_bays[slot]
+            if target.find("MODULE") is not None:
+                raise ValueError(
+                    f"{dev_id}: bay {slot} is already occupied; pass "
+                    "slot=None to take the next empty bay"
+                )
+            return target
+
+        if bay not in (None, 0):
+            raise ValueError(
+                f"bay={bay} indexes the list of *currently empty* bays, which "
+                "renumbers as bays fill, so bay=1 can silently skip a bay. "
+                "Use slot=<absolute bay index>, or omit both to take the "
+                "next empty bay."
+            )
+        if not empties:
+            raise ValueError(f"{dev_id}: no empty {want_type} bays")
+        return empties[0]
+
+    def _apply_module_to_bay(self, target: ET.Element, mod: ET.Element) -> None:
+        self._assign_unique_macs(mod)
+        for pt in mod.iter("PORT"):
+            for dirty_tag in ("IP", "SUBNET", "PORT_GATEWAY", "PORT_DNS"):
+                de = pt.find(dirty_tag)
+                if de is not None and de.text:
+                    de.text = ""
+        for c in list(target):
+            target.remove(c)
+        for c in list(mod):
+            target.append(c)
+
+    def add_device(
+        self,
+        model: str,
+        name: str,
+        x: int | None = None,
+        y: int | None = None,
+        power: bool = True,
+        ios_config: Sequence[str] | None = None,
+        pc_ip: Sequence[str] | None = None,
+        install: str | None = None,
+        bay: int = 0,
+        on_name_conflict: str = "raise",
+        *,
+        slot: int | None = None,
+        startup_config: Sequence[str] | None = None,
+        pc_dns: str | None = None,
+        group: str = "",
+    ) -> str:
         from pkt_core.xml.nodes import escape_xml_text
 
-        # Validate inputs BEFORE mutating counters or physical-workspace leaves
+        # Validate inputs BEFORE mutating counters, layout, or physical-workspace leaves
         if model not in self.models:
             raise KeyError(model)
+        mod_el: ET.Element | None = None
         if install is not None:
             if install not in self.modules:
                 raise KeyError(install)
@@ -833,25 +1020,25 @@ class Lab:
                     "Use slot=<absolute bay index>, or omit both to take the "
                     "next empty bay."
                 )
+            mod_el = ET.fromstring(self.modules[install])
         if pc_ip is not None and len(pc_ip) != 3:
             raise ValueError(
                 f"pc_ip must be a 3-sequence (ip, mask, gateway), got {len(pc_ip)} item(s)"
             )
         # unique-name check first: a collision must not leave half-added state
         name = self._resolve_name(name, on_name_conflict)
+
+        # Build detached element first so any bay/template validation failure leaves
+        # zero side effects (no half-added device, orphan rack leaf, or counter bump).
         i = self._n
-        self._n += 1
-        # fresh physical leaf.  Deterministic: keyed on the document index, so
-        # rebuilding the same model produces the same bytes (see _det_uuid).
-        leaf = _det_uuid("leaf", self._CID or "", i, name, model)
         px = self._pos
-        self._pos += 6
-        self._add_leaf(name, leaf, x=px)
+        sid = "save-ref-id:%d" % (_BASE_SAVE_REF_ID + i)
+        leaf = _det_uuid("leaf", self._CID or "", i, name, model)
         phys = "%s,%s,{%s}" % (self._PP, self._CID, leaf)
 
         blk = self.models[model].decode("utf-8", "replace")
         escaped_name = escape_xml_text(name)
-        s = re.sub(r"save-ref-id:\d+", lambda m: "save-ref-id:%d" % (9_900_000_000_000_000_000 + i), blk)
+        s = re.sub(r"save-ref-id:\d+", lambda _m: sid, blk)
         s = re.sub(
             r"<NAME[^>]*>.*?</NAME>",
             lambda _m: '<NAME translate="true">%s</NAME>' % escaped_name,
@@ -859,23 +1046,55 @@ class Lab:
             count=1,
             flags=re.S,
         )
-        s = re.sub(r"(<WORKSPACE>\s*<LOGICAL>\s*<X>)[^<]*(</X>\s*<Y>)[^<]*(</Y>)",
-                   lambda m: m.group(1) + str(x) + m.group(2) + str(y) + m.group(3), s, count=1, flags=re.S)
         # replace PHYSICAL and rebuild PHYSICAL_CPUR
         s = re.sub(r"<PHYSICAL[^>]*>[^<]*</PHYSICAL>", lambda _m: "<PHYSICAL>%s</PHYSICAL>" % phys, s)
         s = re.sub(r"<PHYSICAL_CPUR>.*?</PHYSICAL_CPUR>", "", s, flags=re.S)
         cpur = self._make_cpur(px, leaf)
         s = re.sub(r"(<PHYSICAL>[^<]*</PHYSICAL>)", lambda m: m.group(1) + cpur, s, count=1)
         el = ET.fromstring(s)
-        for tag in ("MACADDRESS", "BIA"):
-            for e in el.iter(tag):
-                e.text = self._next_mac()
+
+        # Validate target bay while element is still detached (read-only)
+        target_bay: ET.Element | None = None
+        if mod_el is not None:
+            target_bay = self._select_module_bay(el, sid, mod_el, bay, slot=slot)
+
+        # Resolve canvas coordinates (auto-place via Layout when x and y are omitted)
+        if x is None and y is None:
+            if self._layout is not None:
+                placed = self._layout.place(
+                    name, model, group=group or tier_for_name(name)
+                )
+                pos_x, pos_y = placed.x, placed.y
+            else:
+                pos_x, pos_y = 100, 100
+        else:
+            pos_x = 100 if x is None else x
+            pos_y = 100 if y is None else y
+            if self._layout is not None:
+                self._layout.reserve(name, model, pos_x, pos_y)
+
+        ws = el.find("WORKSPACE")
+        if ws is None:
+            ws = ET.SubElement(el, "WORKSPACE")
+        lg = ws.find("LOGICAL")
+        if lg is None:
+            lg = ET.SubElement(ws, "LOGICAL")
+        for tag, coord in (("X", str(pos_x)), ("Y", str(pos_y))):
+            ce = lg.find(tag)
+            if ce is None:
+                ce = ET.SubElement(lg, tag)
+            ce.text = coord
+
+        # Validation succeeded: now commit counters, MACs, rack leaf, and module
+        self._n += 1
+        self._pos += 6
+        self._add_leaf(name, leaf, x=px)
+        self._assign_unique_macs(el)
         eng = el.find("ENGINE")
         if eng is None:
             eng = ET.SubElement(el, "ENGINE")
         for e in list(eng.findall("SAVE_REF_ID")):
             eng.remove(e)
-        sid = "save-ref-id:%d" % (9_900_000_000_000_000_000 + i)
         ET.SubElement(eng, "SAVE_REF_ID").text = sid
         # <ENGINE><POWER> is written explicitly in BOTH directions.  A harvested
         # template may carry a stale state (e.g. a model harvested from a save
@@ -893,12 +1112,22 @@ class Lab:
             at = kids.index(anchor) + 1 if anchor is not None else min(2, len(kids))
             eng.insert(at, p)
         p.text = "true" if power else "false"
-        if ios_config:
+        if ios_config is not None:
             for rc in list(eng.findall("RUNNINGCONFIG")):
                 eng.remove(rc)
             rc = ET.SubElement(eng, "RUNNINGCONFIG")
             for L in ios_config:
                 ET.SubElement(rc, "LINE").text = L
+            if startup_config is None:
+                # Clear stale donor STARTUPCONFIG when replacing running config
+                for sc in list(eng.findall("STARTUPCONFIG")):
+                    eng.remove(sc)
+        if startup_config is not None:
+            for sc in list(eng.findall("STARTUPCONFIG")):
+                eng.remove(sc)
+            sc = ET.SubElement(eng, "STARTUPCONFIG")
+            for L in startup_config:
+                ET.SubElement(sc, "LINE").text = L
         if pc_ip:
             port = el.find(".//PORT")
             if port is not None:
@@ -917,10 +1146,24 @@ class Lab:
             if gate is None:
                 gate = ET.SubElement(eng, "GATEWAY")
             gate.text = pc_ip[2]
+        if pc_dns is not None:
+            port = el.find(".//PORT")
+            if port is not None:
+                pdns = port.find("PORT_DNS")
+                if pdns is None:
+                    pdns = ET.SubElement(port, "PORT_DNS")
+                pdns.text = pc_dns
+            dns_client = eng.find("DNS_CLIENT")
+            if dns_client is None:
+                dns_client = ET.SubElement(eng, "DNS_CLIENT")
+            srv_ip = dns_client.find("SERVER_IP")
+            if srv_ip is None:
+                srv_ip = ET.SubElement(dns_client, "SERVER_IP")
+            srv_ip.text = pc_dns
+        if mod_el is not None and target_bay is not None:
+            self._apply_module_to_bay(target_bay, mod_el)
         self.devs.append(el)
         self._els[sid] = el
-        if install:
-            self.install_module(sid, install, bay, slot=slot)
         return sid
 
     def install_module(
@@ -931,14 +1174,18 @@ class Lab:
         *,
         slot: int | None = None,
     ) -> None:
-        """Install a module into one of a device's eInterfaceCard bays.
+        """Install a module into a matching bay on ``dev_id``.
+
+        Matches bays whose ``<SLOT><TYPE>`` matches the module template's own
+        ``<SLOT><TYPE>`` (``eInterfaceCard``, ``eSfpModule``, ``eNetworkModule``,
+        ``ePtHostModule``, ...), preventing incompatible bay/module mismatches.
 
         Two ways to say where, and they are not the same thing:
 
         ``slot=N``
-            The **absolute** index among the device's eInterfaceCard bays,
-            counting filled ones.  This is what "bay N" normally means, and it
-            does not move as other bays fill.
+            The **absolute** index among the device's matching bays, counting
+            filled ones.  This is what "bay N" normally means, and it does not
+            move as other bays fill.
         ``slot=None`` (or nothing)
             The **next empty** bay -- use this to fill bays in order.
 
@@ -950,58 +1197,17 @@ class Lab:
         ``docs/ENTERPRISE_PROBLEMS.md``), so it now fails loudly instead of
         quietly doing the wrong thing.
         """
-        el = self._els[dev_id]
+        sid, el = self._require_device(dev_id)
         if module_model not in self.modules:
             raise KeyError(module_model)
-        eng = el.find("ENGINE")
-        if eng is None:
-            raise ValueError(f"{dev_id}: device has no <ENGINE>")
-        # every eInterfaceCard bay, occupied or not, in document order
-        all_bays = [sl for sl in eng.iter("SLOT")
-                    if sl.findtext("TYPE") == "eInterfaceCard"]
-        empties = [sl for sl in all_bays if sl.find("MODULE") is None]
-
-        if slot is not None:
-            if slot < 0 or slot >= len(all_bays):
-                raise ValueError(
-                    f"{dev_id}: slot {slot} out of range; the device has "
-                    f"{len(all_bays)} eInterfaceCard bay(s)"
-                )
-            target = all_bays[slot]
-            if target.find("MODULE") is not None:
-                raise ValueError(
-                    f"{dev_id}: bay {slot} is already occupied; pass "
-                    "slot=None to take the next empty bay"
-                )
-        else:
-            if bay not in (None, 0):
-                raise ValueError(
-                    f"bay={bay} indexes the list of *currently empty* bays, which "
-                    "renumbers as bays fill, so bay=1 can silently skip a bay. "
-                    "Use slot=<absolute bay index>, or omit both to take the "
-                    "next empty bay."
-                )
-            if not empties:
-                raise ValueError(f"{dev_id}: no empty eInterfaceCard bays")
-            target = empties[0]
-
         mod = ET.fromstring(self.modules[module_model])
-        for tag in ("MACADDRESS", "BIA"):
-            for e in mod.iter(tag):
-                e.text = self._next_mac()
-        for pt in mod.iter("PORT"):
-            for dirty_tag in ("IP", "SUBNET", "PORT_GATEWAY", "PORT_DNS"):
-                de = pt.find(dirty_tag)
-                if de is not None and de.text:
-                    de.text = ""
-        for c in list(target):
-            target.remove(c)
-        for c in list(mod):
-            target.append(c)
+        target = self._select_module_bay(el, sid, mod, bay, slot=slot)
+        self._apply_module_to_bay(target, mod)
 
     def _append_config(self, dev_id: str, lines: Sequence[str]) -> None:
-        """Append IOS config lines to a device, before a trailing `end` if present."""
-        el = self._els.get(dev_id)
+        """Append IOS config lines to a device, before the first `end` if present."""
+        sid = self._resolve_device_ref(dev_id)
+        el = self._els.get(sid)
         if el is None or not lines:
             return
         eng = el.find("ENGINE")
@@ -1011,38 +1217,79 @@ class Lab:
         if rc is None:
             rc = ET.SubElement(eng, "RUNNINGCONFIG")
         kids = list(rc)
-        # If lines start with `interface <name>`, check if that interface block
-        # already exists so we don't emit a duplicate interface stanza.
+        # Find the first top-level `end` line (PT stops parsing at the first `end`)
+        end_idx = len(kids)
+        for idx_i, k in enumerate(kids):
+            if (k.text or "").strip().lower() == "end":
+                end_idx = idx_i
+                break
+
+        # If lines start with `interface <name>`, merge into an existing stanza
+        # before `end` instead of emitting a duplicate interface block.
         if (
             len(lines) >= 2
             and lines[0].strip().lower().startswith("interface ")
         ):
             want_iface = lines[0].strip().lower()
-            cmd_line = lines[1]
-            cmd_prefix = cmd_line.strip().split()[0].lower() if cmd_line.strip() else ""
-            for i, k in enumerate(kids):
-                if (k.text or "").strip().lower() == want_iface:
-                    insert_at = i + 1
-                    while insert_at < len(kids):
-                        txt = (kids[insert_at].text or "")
+            for i in range(end_idx):
+                if (kids[i].text or "").strip().lower() == want_iface:
+                    stanza_end = i + 1
+                    while stanza_end < end_idx:
+                        txt = kids[stanza_end].text or ""
                         if not txt.startswith(" "):
                             break
-                        if cmd_prefix and txt.strip().lower().startswith(cmd_prefix):
-                            kids[insert_at].text = cmd_line
-                            return
-                        insert_at += 1
-                    for off, line in enumerate(lines[1:]):
-                        e = ET.Element("LINE")
-                        e.text = line
-                        rc.insert(insert_at + off, e)
+                        stanza_end += 1
+                    for cmd_line in lines[1:]:
+                        cmd_key = _ios_cmd_key(cmd_line)
+                        replaced = False
+                        if cmd_key:
+                            for j in range(i + 1, stanza_end):
+                                if _ios_cmd_key(kids[j].text or "") == cmd_key:
+                                    kids[j].text = cmd_line
+                                    replaced = True
+                                    break
+                        if not replaced:
+                            e = ET.Element("LINE")
+                            e.text = cmd_line
+                            rc.insert(stanza_end, e)
+                            kids.insert(stanza_end, e)
+                            stanza_end += 1
+                            end_idx += 1
                     return
-        idx = len(kids)
-        if kids and (kids[-1].text or "").strip().lower() == "end":
-            idx = len(kids) - 1
+
         for off, line in enumerate(lines):
             e = ET.Element("LINE")
             e.text = line
-            rc.insert(idx + off, e)
+            rc.insert(end_idx + off, e)
+
+    def set_config(
+        self,
+        dev_id: str,
+        lines: Sequence[str],
+        *,
+        startup: bool = False,
+    ) -> None:
+        """Replace a device's ``<RUNNINGCONFIG>`` (or ``<STARTUPCONFIG>`` when ``startup=True``)."""
+        _sid, el = self._require_device(dev_id)
+        eng = el.find("ENGINE")
+        if eng is None:
+            eng = ET.SubElement(el, "ENGINE")
+        section = "STARTUPCONFIG" if startup else "RUNNINGCONFIG"
+        for old in list(eng.findall(section)):
+            eng.remove(old)
+        cfg = ET.SubElement(eng, section)
+        for line in lines:
+            ET.SubElement(cfg, "LINE").text = line
+
+    def copy_running_to_startup(self, dev_id: str) -> None:
+        """Copy a device's ``<RUNNINGCONFIG>`` lines into ``<STARTUPCONFIG>``."""
+        sid, el = self._require_device(dev_id)
+        eng = el.find("ENGINE")
+        if eng is None:
+            return
+        rc = eng.find("RUNNINGCONFIG")
+        lines = [line.text or "" for line in rc.findall("LINE")] if rc is not None else []
+        self.set_config(sid, lines, startup=True)
 
     def _set_serial_port(self, dev_id: str, port_name: str, rate: int) -> None:
         """Set CLOCKRATE / CLOCKRATEFLAG / POWER=true on a serial port.
@@ -1050,16 +1297,24 @@ class Lab:
         Both ends of a serial link carry POWER=true; the DCE end (rate > 0)
         carries a non-zero CLOCKRATE and CLOCKRATEFLAG=true, while the DTE end
         (rate == 0) carries CLOCKRATE=0 and CLOCKRATEFLAG=false."""
-        el = self._els.get(dev_id)
+        sid = self._resolve_device_ref(dev_id)
+        el = self._els.get(sid)
         if el is None:
             return
         eng = el.find("ENGINE")
         p: ET.Element | None = None
         m3 = re.search(r"(\d+)/(\d+)/(\d+)$", port_name)
-        if m3 and eng is not None:
+        if m3:
+            if eng is None:
+                return
             slot_idx = int(m3.group(2))
             port_idx = int(m3.group(3))
-            bays = [sl for sl in eng.iter("SLOT") if sl.findtext("TYPE") == "eInterfaceCard"]
+            # Include eNonRemovableInterfaceCard (e.g. ISR4321/ISR4331 slot 0/0)
+            # before eInterfaceCard bays (slot 0/1, 0/2, ...) so slot numbers align.
+            bays = [
+                sl for sl in eng.iter("SLOT")
+                if sl.findtext("TYPE") in ("eNonRemovableInterfaceCard", "eInterfaceCard")
+            ]
             if 0 <= slot_idx < len(bays):
                 bay_ports = [
                     pt for pt in bays[slot_idx].iter("PORT")
@@ -1067,9 +1322,13 @@ class Lab:
                 ]
                 if 0 <= port_idx < len(bay_ports):
                     p = bay_ports[port_idx]
-        if p is None and eng is not None:
+            if p is None:
+                return
+        else:
             m2 = re.search(r"(\d+)/(\d+)$", port_name)
             if m2:
+                if eng is None:
+                    return
                 slot_idx = int(m2.group(1))
                 port_idx = int(m2.group(2))
                 top_mod = eng.find("MODULE")
@@ -1081,20 +1340,20 @@ class Lab:
                     ]
                     if 0 <= port_idx < len(slot_ports):
                         p = slot_ports[port_idx]
-        if p is None:
-            ports = [
-                pt for pt in el.iter("PORT")
-                if (pt.findtext("TYPE") or "") in _SERIAL_PORT_TYPES
-            ]
-            if not ports:
-                return
-            try:
-                idx = int(port_name.split("/")[-1])
-            except ValueError:
-                idx = 0
-            if idx < 0 or idx >= len(ports):
-                idx = 0
-            p = ports[idx]
+                if p is None:
+                    return
+            else:
+                ports = [
+                    pt for pt in el.iter("PORT")
+                    if (pt.findtext("TYPE") or "") in _SERIAL_PORT_TYPES
+                ]
+                if not ports:
+                    return
+                m1 = re.search(r"(\d+)$", port_name)
+                idx = int(m1.group(1)) if m1 else 0
+                if idx < 0 or idx >= len(ports):
+                    return
+                p = ports[idx]
         flag = "true" if rate > 0 else "false"
         for tag, val in (("CLOCKRATE", str(rate)), ("CLOCKRATEFLAG", flag), ("POWER", "true")):
             e = p.find(tag)
@@ -1113,34 +1372,38 @@ class Lab:
         dce_port: str | None = None,
         clock: int = 128000,
     ) -> None:
-        """Add a cable.  kind='copper' (eCopper/eStraightThrough) or
-        'serial' (eSerial; pass dce=<device id of the DCE end>).  For a serial
-        link the DCE interface is given a `clock rate` automatically (without it
-        the line stays down / the cable renders red)."""
+        """Add a cable.  ``a_id``/``b_id``/``dce`` accept either ``save-ref-id:...``
+        or a device name.  ``kind='copper'`` (eCopper/eStraightThrough) or
+        ``'serial'`` (eSerial; pass ``dce=<device id or name of the DCE end>``).
+        For a serial link the DCE interface is given a ``clock rate``
+        automatically (without it the line stays down / the cable renders red)."""
         if kind not in ("copper", "serial"):
             raise ValueError("kind must be 'copper' or 'serial'")
+        a_sid = self._resolve_device_ref(a_id)
+        b_sid = self._resolve_device_ref(b_id)
         if kind == "serial":
             if clock <= 0:
                 raise ValueError(f"serial clock rate must be positive, got {clock}")
-            if dce is not None and dce not in (a_id, b_id):
+            dce_sid = self._resolve_device_ref(dce) if dce is not None else None
+            if dce_sid is not None and dce_sid not in (a_sid, b_sid):
                 raise ValueError(
                     f"dce must be one of the link endpoints ({a_id!r} or {b_id!r}), got {dce!r}"
                 )
-            dce = dce or a_id
-            dport = dce_port or (a_port if dce == a_id else b_port)
-            self._set_serial_port(a_id, a_port, clock if dce == a_id else 0)
-            self._set_serial_port(b_id, b_port, clock if dce == b_id else 0)
-            self._append_config(dce, ["interface %s" % dport, " clock rate %d" % clock])
+            dce_sid = dce_sid or a_sid
+            dport = dce_port or (a_port if dce_sid == a_sid else b_port)
+            self._set_serial_port(a_sid, a_port, clock if dce_sid == a_sid else 0)
+            self._set_serial_port(b_sid, b_port, clock if dce_sid == b_sid else 0)
+            self._append_config(dce_sid, ["interface %s" % dport, " clock rate %d" % clock])
             link_type = "eSerial"
-            fields = [("LENGTH", "1"), ("FUNCTIONAL", "true"), ("FROM", a_id), ("PORT", a_port),
-                      ("TO", b_id), ("PORT", b_port), ("FROM_DEVICE_MEM_ADDR", "1"), ("TO_DEVICE_MEM_ADDR", "2"),
+            fields = [("LENGTH", "1"), ("FUNCTIONAL", "true"), ("FROM", a_sid), ("PORT", a_port),
+                      ("TO", b_sid), ("PORT", b_port), ("FROM_DEVICE_MEM_ADDR", "1"), ("TO_DEVICE_MEM_ADDR", "2"),
                       ("FROM_PORT_MEM_ADDR", "3"), ("TO_PORT_MEM_ADDR", "4"),
                       ("GEO_VIEW_COLOR", "#1e59a5"), ("IS_MANAGED_IN_RACK_VIEW", "false"),
-                      ("DCEDEV", dce), ("DCEPORT", dport)]
+                      ("DCEDEV", dce_sid), ("DCEPORT", dport)]
         else:
             link_type = "eCopper"
-            fields = [("LENGTH", "1"), ("FUNCTIONAL", "true"), ("FROM", a_id), ("PORT", a_port),
-                      ("TO", b_id), ("PORT", b_port), ("FROM_DEVICE_MEM_ADDR", "1"), ("TO_DEVICE_MEM_ADDR", "2"),
+            fields = [("LENGTH", "1"), ("FUNCTIONAL", "true"), ("FROM", a_sid), ("PORT", a_port),
+                      ("TO", b_sid), ("PORT", b_port), ("FROM_DEVICE_MEM_ADDR", "1"), ("TO_DEVICE_MEM_ADDR", "2"),
                       ("FROM_PORT_MEM_ADDR", "3"), ("TO_PORT_MEM_ADDR", "4"),
                       ("GEO_VIEW_COLOR", "#6ba72e"), ("IS_MANAGED_IN_RACK_VIEW", "false"),
                       ("TYPE", "eStraightThrough")]
@@ -1160,7 +1423,8 @@ class Lab:
         file_name: str | None = None,
     ) -> None:
         """Set a device's OS image / boot file (`<OS_IMAGE>`, `<OS_FILE_NAME>`)."""
-        eng = self._els[dev_id].find("ENGINE")
+        _sid, el = self._require_device(dev_id)
+        eng = el.find("ENGINE")
         if eng is None:
             return
         for tag, val in (("OS_IMAGE", image), ("OS_FILE_NAME", file_name)):
@@ -1172,7 +1436,8 @@ class Lab:
             e.text = val
 
     def set_config_register(self, dev_id: str, value: str | int) -> None:
-        eng = self._els[dev_id].find("ENGINE")
+        _sid, el = self._require_device(dev_id)
+        eng = el.find("ENGINE")
         if eng is None:
             return
         e = eng.find("CONFIG_REGISTER")
@@ -1195,7 +1460,7 @@ class Lab:
         router, laptop, phone, ...).  Wireless devices associate by SSID at runtime
         (no `<LINK>` element is created).  `auth_type`/`encrypt_type` are the raw
         PT enum values (e.g. 0=open, WPA/WPA2 variants differ per device)."""
-        el = self._els[dev_id]
+        _sid, el = self._require_device(dev_id)
         n = 0
         for p in el.iter():
             if p.find("SSID") is None:
@@ -1215,11 +1480,23 @@ class Lab:
             if encrypt_type is not None:
                 setp("ENCRYPT_TYPE", encrypt_type)
             if password is not None:
-                for ptag in ("WPA_EAP_PASSWORD", "PSK_PASS_PHRASE", "KEY_VALUE", "PASSWORD"):
+                for ptag in ("WPA_EAP_PASSWORD", "PSK_PASS_PHRASE", "KEY_VALUE", "PASSWORD", "WEP_KEY"):
                     if p.find(ptag) is not None:
                         setp(ptag, password)
             if userid is not None and p.find("WPA_EAP_USERID") is not None:
                 setp("WPA_EAP_USERID", userid)
+            if p.tag == "WIRELESS_COMMON" and (password is not None or userid is not None):
+                wep = p.find("WEP_PROCESS")
+                if wep is None:
+                    wep = ET.SubElement(p, "WEP_PROCESS")
+                if password is not None:
+                    setp("KEY", password, block=wep)
+                    if userid is not None or wep.find("PASSWORD") is not None:
+                        setp("PASSWORD", password, block=wep)
+                if userid is not None:
+                    setp("USERID", userid, block=wep)
+                if encrypt_type is not None:
+                    setp("ENCRYPTION", encrypt_type, block=wep)
             if channel is not None:
                 if p.find("STANDARD_CHANNEL") is not None:
                     setp("STANDARD_CHANNEL", channel)
@@ -1236,36 +1513,67 @@ class Lab:
         return n
 
     def initial_id(self, index: int = 0) -> str | None:
+        if not (-len(self._initial_devs) <= index < len(self._initial_devs)):
+            return None
         eng = self._initial_devs[index].find("ENGINE")
         sid = eng.find("SAVE_REF_ID") if eng is not None else None
         return sid.text if sid is not None else None
+
+    def _detach_device_element(self, el: ET.Element) -> tuple[str | None, str]:
+        eng = el.find("ENGINE")
+        sid = (eng.findtext("SAVE_REF_ID") or "").strip() if eng is not None else ""
+        name = (eng.findtext("NAME") or "") if eng is not None else ""
+        ph = el.findtext("WORKSPACE/PHYSICAL")
+        if ph and self._wsroot is not None:
+            leaf = "{%s}" % ph.split(",")[-1].strip().strip("{}")
+            for n in list(self._wsroot.iter("NODE")):
+                if n.findtext("UUID_STR") == leaf:
+                    for parent in self._wsroot.iter("NODE"):
+                        ch = parent.find("CHILDREN")
+                        if ch is not None and n in list(ch):
+                            ch.remove(n)
+        if el in list(self.devs):
+            self.devs.remove(el)
+        if sid:
+            self._els.pop(sid, None)
+        if self._layout is not None and name:
+            self._layout.forget(name)
+        return (sid or None), name
+
+    def _remove_links_for(self, dead_ids: set[str]) -> None:
+        links = self.net.find("LINKS")
+        if links is not None and dead_ids:
+            for L in list(links.findall("LINK")):
+                cab = L.find("CABLE")
+                if cab is not None and (
+                    cab.findtext("FROM") in dead_ids or cab.findtext("TO") in dead_ids
+                ):
+                    links.remove(L)
+
+    def remove_device(self, dev_id: str) -> str:
+        """Remove a device (by ``save-ref-id:...`` or name), its rack leaf, and any attached links.
+
+        Returns the removed device's name. Raises ``KeyError`` if not found.
+        """
+        sid, el = self._require_device(dev_id)
+        detached_sid, name = self._detach_device_element(el)
+        if el in self._initial_devs:
+            self._initial_devs.remove(el)
+        dead = {sid}
+        if detached_sid:
+            dead.add(detached_sid)
+        self._remove_links_for(dead)
+        return name
 
     def drop_initial(self) -> None:
         """Remove the seed's own devices, their workspace leaves, and any links that
         referenced them (dangling links / orphan leaves corrupt the file)."""
         dead: set[str] = set()
-        for el in self._initial_devs:
-            eng = el.find("ENGINE")
-            sid = eng.findtext("SAVE_REF_ID") if eng is not None else None
+        for el in list(self._initial_devs):
+            sid, _name = self._detach_device_element(el)
             if sid:
                 dead.add(sid)
-            ph = el.findtext("WORKSPACE/PHYSICAL")
-            if ph and self._wsroot is not None:
-                leaf = "{%s}" % ph.split(",")[-1].strip().strip("{}")
-                for n in list(self._wsroot.iter("NODE")):
-                    if n.findtext("UUID_STR") == leaf:
-                        for parent in self._wsroot.iter("NODE"):
-                            ch = parent.find("CHILDREN")
-                            if ch is not None and n in list(ch):
-                                ch.remove(n)
-            if el in list(self.devs):
-                self.devs.remove(el)
-        links = self.net.find("LINKS")
-        if links is not None and dead:
-            for L in list(links.findall("LINK")):
-                cab = L.find("CABLE")
-                if cab is not None and (cab.findtext("FROM") in dead or cab.findtext("TO") in dead):
-                    links.remove(L)
+        self._remove_links_for(dead)
         self._initial_devs = []
 
     def prune_seed_devices(self) -> list[str]:
@@ -1283,5 +1591,14 @@ class Lab:
 
     drop_seed_devices = prune_seed_devices
 
-    def save(self, path: str | os.PathLike[str]) -> None:
-        encode(os.fspath(path), ET.tostring(self.base, encoding="unicode").encode("utf-8"), "pkt")
+    def to_xml(self) -> bytes:
+        """Serialise the lab's inner XML document to UTF-8 bytes."""
+        return ET.tostring(self.base, encoding="unicode").encode("utf-8")
+
+    def to_bytes(self, fmt: str = "pkt") -> bytes:
+        """Encode the lab into an encrypted Packet Tracer container in memory."""
+        return encode_bytes(self.to_xml(), fmt)
+
+    def save(self, path: str | os.PathLike[str], fmt: str = "pkt") -> None:
+        """Write the encoded Packet Tracer file to ``path`` (default format ``"pkt"``)."""
+        encode(os.fspath(path), self.to_xml(), fmt)

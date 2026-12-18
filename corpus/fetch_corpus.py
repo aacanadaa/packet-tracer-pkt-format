@@ -19,10 +19,10 @@ personal research use; it does not grant redistribution rights.
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import csv
 import hashlib
 import shutil
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -180,27 +180,32 @@ def fetch(
             missing += len(wanted)
             continue
 
-        want_by_hash = {e.sha256: e for e in wanted}
+        want_by_hash: dict[str, list[ManifestEntry]] = defaultdict(list)
+        for e in wanted:
+            want_by_hash[e.sha256].append(e)
         print(f"  > {tag}: {len(wanted)} files from {up.url}")
         with tempfile.TemporaryDirectory(prefix=f"pktfetch_{tag}_") as tmp:
             tmpdir = Path(tmp)
             if not _download_tarball(up, tmpdir):
                 missing += len(wanted)
                 continue
-            # Index candidate files by hash once.
+            # Index candidate files by hash once; copy to every manifest filename
+            # sharing the digest (multiple paths in one repo may have identical bytes).
             for cand in _iter_files(tmpdir):
                 if not want_by_hash:
                     break
                 digest = sha256_file(cand)
-                entry = want_by_hash.pop(digest, None)
-                if entry is None:
+                entries_for_hash = want_by_hash.pop(digest, None)
+                if not entries_for_hash:
                     continue
-                target = out_dir / entry.filename
-                shutil.copy2(cand, target)
-                recovered += 1
-            for _digest, entry in want_by_hash.items():
-                print(f"    ! not found upstream: {entry.filename}")
-                missing += 1
+                for entry in entries_for_hash:
+                    target = out_dir / entry.filename
+                    shutil.copy2(cand, target)
+                    recovered += 1
+            for entries_for_hash in want_by_hash.values():
+                for entry in entries_for_hash:
+                    print(f"    ! not found upstream: {entry.filename}")
+                    missing += 1
 
     return recovered, missing
 

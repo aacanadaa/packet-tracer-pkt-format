@@ -16,7 +16,7 @@ from pkt_core.models.schema import (
     EnvironmentOption,
     ScoringNode,
 )
-from pkt_core.xml.nodes import XmlDocument, XmlElement
+from pkt_core.xml.nodes import XmlDocument, XmlElement, XmlText, unescape_xml_text
 
 __all__ = ["RunningConfig", "Cluster", "LabOptions", "Network", "Lab"]
 
@@ -37,14 +37,17 @@ class RunningConfig(PktNode):
         """Config lines as raw bytes, in document order."""
         out: list[bytes] = []
         for line in self._children("LINE"):
-            parts = [c.data for c in line.children if hasattr(c, "data")]
+            parts = [
+                c.data if isinstance(c, XmlText) else c.to_bytes()
+                for c in line.children
+            ]
             out.append(b"".join(parts))
         return out
 
     @property
     def text(self) -> str:
-        """Lossy UTF-8 rendering. Read-only; never used when writing."""
-        return b"\n".join(self.lines).decode("utf-8", "replace")
+        """Lossy UTF-8 rendering with XML entities unescaped. Read-only; never used when writing."""
+        return unescape_xml_text(b"\n".join(self.lines).decode("utf-8", "replace"))
 
     def iter_lines(self) -> Iterator[bytes]:
         return iter(self.lines)
@@ -144,6 +147,53 @@ class Network(PktNode):
             if dev.name == name:
                 return dev
         return None
+
+    def device_by_ref(self, ref: str) -> Device | None:
+        """Resolve a device by ``<SAVE_REF_ID>`` or workspace ``<DEV_ADDR>`` / ``<MEM_ADDR>``."""
+        want = ref.strip()
+        if not want:
+            return None
+        devs = self.devices
+        for dev in devs:
+            if dev.save_ref_id == want:
+                return dev
+        for dev in devs:
+            if dev.dev_addr == want:
+                return dev
+            ws = dev.workspace
+            if ws is not None and ws.mem_addr == want:
+                return dev
+        return None
+
+    def resolve_link(self, link: Link) -> tuple[Device | None, str, Device | None, str]:
+        """Resolve a :class:`Link` to ``(from_device, from_port, to_device, to_port)``."""
+        cable = link.cable
+        if cable is None:
+            return (None, "", None, "")
+        from_dev = self.device_by_ref(cable.from_ref) or self.device_by_ref(
+            cable.from_device_addr
+        )
+        to_dev = self.device_by_ref(cable.to_ref) or self.device_by_ref(
+            cable.to_device_addr
+        )
+        ports = cable.ports
+        from_port = ports[0] if len(ports) >= 1 else ""
+        to_port = ports[1] if len(ports) >= 2 else ""
+        return (from_dev, from_port, to_dev, to_port)
+
+    def neighbors(self, device: Device | str) -> list[tuple[str, Device, str]]:
+        """Return ``(local_port, peer_device, peer_port)`` tuples for links touching ``device``."""
+        target = device if isinstance(device, Device) else self.device_named(device)
+        if target is None:
+            return []
+        out: list[tuple[str, Device, str]] = []
+        for link in self.links:
+            a, ap, b, bp = self.resolve_link(link)
+            if a == target and b is not None:
+                out.append((ap, b, bp))
+            if b == target and a is not None and not (a == target and ap == bp):
+                out.append((bp, a, ap))
+        return out
 
 
 class Lab(PktNode):
@@ -262,6 +312,18 @@ class Lab(PktNode):
         net = self.network
         return net.device_named(name) if net is not None else None
 
+    def device_by_ref(self, ref: str) -> Device | None:
+        net = self.network
+        return net.device_by_ref(ref) if net is not None else None
+
+    def resolve_link(self, link: Link) -> tuple[Device | None, str, Device | None, str]:
+        net = self.network
+        return net.resolve_link(link) if net is not None else (None, "", None, "")
+
+    def neighbors(self, device: Device | str) -> list[tuple[str, Device, str]]:
+        net = self.network
+        return net.neighbors(device) if net is not None else []
+
     # -- extended schema families -----------------------------------------
     @property
     def canvas_shapes(self) -> list[CanvasShape]:
@@ -283,12 +345,23 @@ class Lab(PktNode):
         """IoT/simulation environment option list.
 
         Matches only ``ENVIRONMENT_OPTION`` (the item), never the
-        ``ENVIRONMENT_OPTIONS`` container it lives in.
+        ``ENVIRONMENT_OPTIONS`` container it lives in, and scopes to the
+        active lab content root so 3-network ``.pka`` activities are not
+        triple-counted.
         """
         out: list[EnvironmentOption] = []
-        for node in self._el.iter_elements():
-            if node.tag == "ENVIRONMENT_OPTION":
-                out.append(EnvironmentOption.from_element(node))
+        seen: set[int] = set()
+        roots: list[XmlElement] = []
+        direct = self._el.find("ENVIRONMENT_OPTIONS")
+        if direct is not None:
+            roots.append(direct)
+        content = self._content_root()
+        roots.append(content)
+        for root in roots:
+            for node in root.iter_elements():
+                if node.tag == "ENVIRONMENT_OPTION" and id(node) not in seen:
+                    seen.add(id(node))
+                    out.append(EnvironmentOption.from_element(node))
         return out
 
     @property
@@ -392,8 +465,8 @@ class Lab(PktNode):
         if index < 0 or index >= len(pkts):
             return None
         target = pkts[index]
-        raw = target.raw if target.raw is not None else target.to_bytes()
-        doc = XmlDocument(data=raw, root_start=0, _root=target)
+        raw = target.raw if (target.raw is not None and not target.dirty) else target.to_bytes()
+        doc = XmlDocument(data=raw, root_start=0, _root=target, _end=len(raw))
         return Lab(doc)
 
     @property
@@ -414,21 +487,24 @@ class Lab(PktNode):
 
     @property
     def instructions_html(self) -> list[str]:
-        """Raw HTML pages from ``<ACTIVITY><INSTRUCTIONS>`` (empty for plain ``.pkt``)."""
+        """Raw HTML pages from ``<ACTIVITY><INSTRUCTIONS>`` or root ``<INSTRUCTIONS>`` (empty for plain ``.pkt``)."""
         act = self._el.find("ACTIVITY")
-        if act is None:
-            return []
-        instr = act.find("INSTRUCTIONS")
+        instr = act.find("INSTRUCTIONS") if act is not None else None
+        if instr is None:
+            instr = self._el.find("INSTRUCTIONS")
         if instr is None:
             return []
 
         def _inner_html(el: XmlElement) -> str:
+            has_elem_children = any(isinstance(c, XmlElement) for c in el.children)
             raw = b"".join(
                 c.to_bytes() if isinstance(c, XmlElement) else c.data for c in el.children
             ).decode("utf-8", "replace")
             s = raw.strip()
             if s.startswith("<![CDATA[") and s.endswith("]]>"):
-                return s[9:-3]
+                return s[9:-3].replace("]]><![CDATA[", "")
+            if not has_elem_children and "&" in raw and ("&lt;" in raw or "&gt;" in raw):
+                return unescape_xml_text(raw)
             return raw
 
         pages = [h for p in instr.find_all("PAGE") if (h := _inner_html(p)).strip()]

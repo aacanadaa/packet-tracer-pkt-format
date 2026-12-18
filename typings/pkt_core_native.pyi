@@ -37,6 +37,34 @@ class Cipher:
         """Bulk ECB over whole 16-byte blocks."""
         ...
 
+    def cmac(
+        self,
+        msg: bytes,
+        subkeys: tuple[bytes, bytes] | None = None,
+    ) -> bytes:
+        """RFC 4493 CMAC over ``msg``."""
+        ...
+
+    def ctr_crypt(self, nonce: bytes, data: bytes) -> bytes:
+        """Big-endian 128-bit counter-mode encryption/decryption."""
+        ...
+
+    def eax_seal(self, iv: bytes, plaintext: bytes) -> bytes:
+        """Crypto++ EAX seal: returns ``ciphertext || tag``."""
+        ...
+
+    def eax_open(self, iv: bytes, data: bytes) -> tuple[bytes, bytes, bytes]:
+        """Crypto++ EAX open: returns ``(plaintext, computed_tag, stored_tag)``."""
+        ...
+
+    def eax_verify(self, iv: bytes, data: bytes) -> bool:
+        """Crypto++ EAX CMAC-only tag verification."""
+        ...
+
+    def eax_open_if_valid(self, iv: bytes, data: bytes) -> bytes | None:
+        """Single-pass Crypto++ EAX verify-then-decrypt (``None`` on mismatch)."""
+        ...
+
     def decrypt_block(self, block: bytes) -> bytes:
         """CAST-256 only: the inverse of :meth:`encrypt_block`."""
         ...

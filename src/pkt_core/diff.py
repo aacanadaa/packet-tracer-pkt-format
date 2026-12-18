@@ -58,11 +58,69 @@ class LabDiff:
     devices: list[DeviceDiff] = field(default_factory=list)
     links: list[LinkDiff] = field(default_factory=list)
     configs: list[ConfigDiff] = field(default_factory=list)
+    startup_configs: list[ConfigDiff] = field(default_factory=list)
     meta_changes: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     @property
     def identical(self) -> bool:
-        return not (self.devices or self.links or self.configs or self.meta_changes)
+        return not (
+            self.devices
+            or self.links
+            or self.configs
+            or self.startup_configs
+            or self.meta_changes
+        )
+
+    def as_dict(self) -> dict[str, object]:
+        """Return a JSON-serializable representation of this diff."""
+        return {
+            "identical": self.identical,
+            "meta_changes": {
+                k: {"from": va, "to": vb} for k, (va, vb) in sorted(self.meta_changes.items())
+            },
+            "devices": [
+                {
+                    "name": d.name,
+                    "added": d.added,
+                    "removed": d.removed,
+                    "changes": {
+                        k: {"from": va, "to": vb} for k, (va, vb) in sorted(d.changes.items())
+                    },
+                    "port_changes": {
+                        k: {"from": va, "to": vb}
+                        for k, (va, vb) in sorted(d.port_changes.items())
+                    },
+                }
+                for d in self.devices
+            ],
+            "links": [
+                {
+                    "identity": lk.identity,
+                    "added": lk.added,
+                    "removed": lk.removed,
+                    "changes": {
+                        k: {"from": va, "to": vb} for k, (va, vb) in sorted(lk.changes.items())
+                    },
+                }
+                for lk in self.links
+            ],
+            "configs": [
+                {
+                    "device": c.device,
+                    "added": [ln.decode("utf-8", "replace") for ln in c.added],
+                    "removed": [ln.decode("utf-8", "replace") for ln in c.removed],
+                }
+                for c in self.configs
+            ],
+            "startup_configs": [
+                {
+                    "device": c.device,
+                    "added": [ln.decode("utf-8", "replace") for ln in c.added],
+                    "removed": [ln.decode("utf-8", "replace") for ln in c.removed],
+                }
+                for c in self.startup_configs
+            ],
+        }
 
     def summary_lines(self) -> list[str]:
         """Human-readable rendering, one line per difference."""
@@ -94,19 +152,111 @@ class LabDiff:
                 out.append(f"+ config {c.device}: {line!r}")
             for line in c.removed:
                 out.append(f"- config {c.device}: {line!r}")
+        for c in self.startup_configs:
+            for line in c.added:
+                out.append(f"+ startup-config {c.device}: {line!r}")
+            for line in c.removed:
+                out.append(f"- startup-config {c.device}: {line!r}")
         return out
 
 
-def _device_fields(dev: Device) -> dict[str, str]:
-    return {
+def _device_vlans_summary(dev: Device) -> str:
+    eng = dev.engine
+    if eng is None:
+        return ""
+    vlans_el = eng.find("VLANS")
+    if vlans_el is None:
+        return ""
+    pairs = sorted(
+        (v.get("number") or "", v.get("name") or "")
+        for v in vlans_el.find_all("VLAN")
+        if (v.get("number") or "").strip()
+    )
+    return ",".join(f"{num}:{name}" for num, name in pairs)
+
+
+def _device_services_summary(dev: Device) -> str:
+    srv = dev.services
+    if srv is None:
+        return ""
+    parts: list[str] = []
+    if srv.aaa_clients:
+        items = sorted(f"{c.host_ip}:{c.server_type}" for c in srv.aaa_clients)
+        parts.append("aaa_clients=" + ",".join(items))
+    if srv.aaa_users:
+        items = sorted(u.name for u in srv.aaa_users)
+        parts.append("aaa_users=" + ",".join(items))
+    if srv.dhcp_pools:
+        items = sorted(
+            f"{p.name}:{p.network}/{p.mask}:gw={p.default_router}:dns={p.dns_server}"
+            for p in srv.dhcp_pools
+        )
+        parts.append("dhcp_pools=" + ",".join(items))
+    if srv.dns_records:
+        items = sorted(f"{r.record_type}:{r.name}={r.ip_address}" for r in srv.dns_records)
+        parts.append("dns_records=" + ",".join(items))
+    if srv.ftp_accounts:
+        items = sorted(f"{a.username}:{a.permissions}" for a in srv.ftp_accounts)
+        parts.append("ftp_accounts=" + ",".join(items))
+    return ";".join(parts)
+
+
+def _device_fields(dev: Device, *, ignore_layout: bool = False) -> dict[str, str]:
+    eng = dev.engine
+    eng_gw = ""
+    eng_dns = ""
+    eng_gw6 = ""
+    if eng is not None:
+        gw_el = eng.find("GATEWAY")
+        if gw_el is not None:
+            eng_gw = gw_el.text.strip()
+        else:
+            eng_gw = dev.gateway
+        gw6_el = eng.find("GATEWAYV6")
+        if gw6_el is not None:
+            eng_gw6 = gw6_el.text.strip()
+        dns_el = eng.find("DNS_CLIENT")
+        if dns_el is not None:
+            sip = dns_el.find("SERVER_IP")
+            if sip is not None:
+                eng_dns = sip.text.strip()
+    fields: dict[str, str] = {
         "kind": dev.kind,
         "model": dev.model,
         "powered": str(dev.powered),
         "description": dev.description,
-        "x": f"{dev.position[0]:.0f}",
-        "y": f"{dev.position[1]:.0f}",
         "cluster": dev.cluster_id,
+        "gateway": eng_gw,
+        "gateway_v6": eng_gw6,
+        "dns": eng_dns,
+        "vlans": _device_vlans_summary(dev),
+        "services": _device_services_summary(dev),
     }
+    if not ignore_layout:
+        fields["x"] = f"{dev.position[0]:.0f}"
+        fields["y"] = f"{dev.position[1]:.0f}"
+    return fields
+
+
+def _port_ipv6_summary(port_el: object) -> str:
+    from pkt_core.xml.nodes import XmlElement
+
+    if not isinstance(port_el, XmlElement):
+        return ""
+    box = port_el.find("IPV6_ADDRESSES")
+    if box is None:
+        return ""
+    entries: list[str] = []
+    for entry in box.find_all("IPV6_ADDRESS"):
+        addr_el = entry.find("ADDRESS")
+        pref_el = entry.find("PREFIX")
+        addr = addr_el.text.strip() if addr_el is not None else entry.text.strip()
+        pref = pref_el.text.strip() if pref_el is not None else ""
+        if addr:
+            entries.append(f"{addr}/{pref}" if (pref and "/" not in addr) else addr)
+    if entries:
+        return ",".join(entries)
+    return box.text.strip()
 
 
 def _port_fields(dev: Device) -> dict[str, str]:
@@ -118,19 +268,37 @@ def _port_fields(dev: Device) -> dict[str, str]:
     for i, port in enumerate(dev.ports):
         base = port.mac_address or f"{i}:{port.type}"
         n = counts[base] = counts.get(base, 0) + 1
+        cfg = port.config
+        extras: list[str] = [
+            f"power={port.power}",
+        ]
+        if port.clock_rate:
+            extras.append(f"clock={port.clock_rate}")
+        if cfg.ip_address and cfg.ip_address != "0.0.0.0":
+            extras.append(f"ip={cfg.ip_address}/{cfg.subnet_mask}")
+        if cfg.gateway and cfg.gateway != "0.0.0.0":
+            extras.append(f"gw={cfg.gateway}")
+        if cfg.dns and cfg.dns != "0.0.0.0":
+            extras.append(f"dns={cfg.dns}")
+        if cfg.dhcp_enabled:
+            extras.append("dhcp=True")
+        v6 = _port_ipv6_summary(port.element)
+        if v6:
+            extras.append(f"ipv6={v6}")
         out[base if n == 1 else f"{base} #{n}"] = (
-            f"{port.type} bw={port.bandwidth} duplex={port.full_duplex} mac={port.mac_address}"
+            f"{port.type} bw={port.bandwidth} duplex={port.full_duplex} "
+            f"mac={port.mac_address} {' '.join(extras)}"
         )
     return out
 
 
-def _endpoint_resolver(lab: Lab) -> dict[str, str]:
+def _endpoint_resolver(lab: Lab, indexed_devices: dict[str, Device]) -> dict[str, str]:
     names: dict[str, str] = {}
-    for dev in lab.devices:
+    for ident, dev in indexed_devices.items():
         if dev.save_ref_id:
-            names[dev.save_ref_id] = dev.name
+            names[dev.save_ref_id] = ident
         if dev.dev_addr:
-            names.setdefault(dev.dev_addr, dev.name)
+            names.setdefault(dev.dev_addr, ident)
     for link in lab.links:
         cable = link.cable
         if cable is None:
@@ -169,8 +337,8 @@ def _link_identity(link: Link, resolve: dict[str, str]) -> str:
     return f"{lo} <-> {hi}"
 
 
-def _index_links(lab: Lab) -> dict[str, tuple[str, str]]:
-    resolve = _endpoint_resolver(lab)
+def _index_links(lab: Lab, indexed_devices: dict[str, Device]) -> dict[str, tuple[str, str]]:
+    resolve = _endpoint_resolver(lab, indexed_devices)
     counts: dict[str, int] = {}
     indexed: dict[str, tuple[str, str]] = {}
     for link in lab.links:
@@ -194,19 +362,39 @@ def _index_devices(lab: Lab) -> dict[str, Device]:
     return indexed
 
 
-def _config_for(dev: Device) -> list[bytes]:
+def _config_for(dev: Device, section: str = "RUNNINGCONFIG") -> list[bytes]:
     node = dev.element.find("ENGINE")
     if node is None:
         return []
-    cfg = node.find("RUNNINGCONFIG")
+    cfg = node.find(section)
     return RunningConfig.from_element(cfg).lines if cfg is not None else []
 
 
-def diff_labs(a: Lab, b: Lab) -> LabDiff:
+def _diff_config_lines(name: str, ca: list[bytes], cb: list[bytes]) -> ConfigDiff | None:
+    if ca == cb:
+        return None
+    added: list[bytes] = []
+    removed: list[bytes] = []
+    matcher = difflib.SequenceMatcher(None, ca, cb, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "insert":
+            added.extend(cb[j1:j2])
+        elif tag == "delete":
+            removed.extend(ca[i1:i2])
+        elif tag == "replace":
+            removed.extend(ca[i1:i2])
+            added.extend(cb[j1:j2])
+    if added or removed:
+        return ConfigDiff(device=name, added=added, removed=removed)
+    return None
+
+
+def diff_labs(a: Lab, b: Lab, *, ignore_layout: bool = False) -> LabDiff:
     """Compare two documents semantically.
 
     Devices and links are matched **by name / endpoint identity**, so a document
-    reorder shows as no change.
+    reorder shows as no change. Pass ``ignore_layout=True`` to ignore canvas
+    ``(x, y)`` coordinate changes.
     """
     result = LabDiff()
 
@@ -229,7 +417,8 @@ def diff_labs(a: Lab, b: Lab) -> LabDiff:
         if da is None:
             result.devices.append(DeviceDiff(name=name, added=True))
             continue
-        fa, fb = _device_fields(da), _device_fields(db)
+        fa = _device_fields(da, ignore_layout=ignore_layout)
+        fb = _device_fields(db, ignore_layout=ignore_layout)
         changes = {k: (fa[k], fb[k]) for k in fa if fa[k] != fb[k]}
         pa, pb = _port_fields(da), _port_fields(db)
         port_changes = {
@@ -242,8 +431,8 @@ def diff_labs(a: Lab, b: Lab) -> LabDiff:
                 DeviceDiff(name=name, changes=changes, port_changes=port_changes)
             )
 
-    a_links = _index_links(a)
-    b_links = _index_links(b)
+    a_links = _index_links(a, a_devs)
+    b_links = _index_links(b, b_devs)
 
     for ident in sorted(set(a_links) | set(b_links)):
         if ident not in b_links:
@@ -262,21 +451,19 @@ def diff_labs(a: Lab, b: Lab) -> LabDiff:
                 result.links.append(LinkDiff(identity=ident, changes=link_changes))
 
     for name in sorted(set(a_devs) & set(b_devs)):
-        ca, cb = _config_for(a_devs[name]), _config_for(b_devs[name])
-        if ca == cb:
-            continue
-        added: list[bytes] = []
-        removed: list[bytes] = []
-        matcher = difflib.SequenceMatcher(None, ca, cb, autojunk=False)
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-            if tag == "insert":
-                added.extend(cb[j1:j2])
-            elif tag == "delete":
-                removed.extend(ca[i1:i2])
-            elif tag == "replace":
-                removed.extend(ca[i1:i2])
-                added.extend(cb[j1:j2])
-        if added or removed:
-            result.configs.append(ConfigDiff(device=name, added=added, removed=removed))
+        rc_diff = _diff_config_lines(
+            name,
+            _config_for(a_devs[name], "RUNNINGCONFIG"),
+            _config_for(b_devs[name], "RUNNINGCONFIG"),
+        )
+        if rc_diff is not None:
+            result.configs.append(rc_diff)
+        sc_diff = _diff_config_lines(
+            name,
+            _config_for(a_devs[name], "STARTUPCONFIG"),
+            _config_for(b_devs[name], "STARTUPCONFIG"),
+        )
+        if sc_diff is not None:
+            result.startup_configs.append(sc_diff)
 
     return result

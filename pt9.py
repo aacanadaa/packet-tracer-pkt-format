@@ -145,6 +145,8 @@ class _BlockCipherHandle:
     def __call__(self, block):
         if self._h is None:
             raise PacketTracerError("cipher handle is closed")
+        if len(block) != BLOCK:
+            raise PacketTracerError(f"block must be {BLOCK} bytes, got {len(block)}")
         out = ctypes.create_string_buffer(BLOCK)
         if _g.gcry_cipher_encrypt(self._h, out, BLOCK, block, BLOCK) != 0:
             raise PacketTracerError("gcry_cipher_encrypt failed")
@@ -231,6 +233,10 @@ def _ctr(E, nonce, data):
 # --------------------------------------------------------------------------
 def _eax_decrypt(cipher_name, key, iv, data):
     """data = ct || tag.  Returns (plaintext, computed_tag, stored_tag)."""
+    if len(data) < BLOCK:
+        raise PacketTracerError(
+            f"EAX input is {len(data)} bytes; need at least {BLOCK} for the tag"
+        )
     with _block_cipher(cipher_name, key) as E:
         sk = _subkeys(E)
         body, tag = data[:-16], data[-16:]
@@ -283,12 +289,37 @@ FORMATS = {
     # "sm" / "userapp" use CAST256 (0x12/0xfe, 0xf1/0x1f), not in libgcrypt
 }
 
+_MAX_PLAUSIBLE = (1 << 31) - 1
+
+
+def _get_format(fmt):
+    try:
+        return FORMATS[fmt]
+    except KeyError as exc:
+        raise PacketTracerError(f"unknown format {fmt!r}") from exc
+
 
 def _quncompress(payload):
     if len(payload) < 4:
         raise PacketTracerError("payload too short for qCompress header")
     length = struct.unpack(">I", payload[:4])[0]
-    xml = zlib.decompress(payload[4:])
+    if length > _MAX_PLAUSIBLE:
+        raise PacketTracerError(f"qCompress length prefix is implausible: {length}")
+    try:
+        decompressor = zlib.decompressobj()
+        xml = decompressor.decompress(payload[4:], length + 1)
+        if decompressor.unconsumed_tail or len(xml) > length:
+            raise PacketTracerError(
+                f"qCompress payload exceeds declared length ({length})"
+            )
+        if not decompressor.eof:
+            raise PacketTracerError("zlib stream is truncated")
+        if decompressor.unused_data:
+            raise PacketTracerError(
+                f"zlib stream has {len(decompressor.unused_data)} trailing byte(s)"
+            )
+    except zlib.error as exc:
+        raise PacketTracerError(f"zlib inflate failed: {exc}") from exc
     if length != len(xml):
         raise PacketTracerError(f"qCompress length mismatch ({length} != {len(xml)})")
     return xml
@@ -303,7 +334,7 @@ def _qcompress(xml, level=-1):
 # --------------------------------------------------------------------------
 def decode_bytes(raw, fmt="pkt", verify_tag=True):
     """Decrypt a PT9 container and return the decompressed XML bytes."""
-    cipher, kb, vb = FORMATS[fmt]
+    cipher, kb, vb = _get_format(fmt)
     ct = _layer_a(raw)
     pt, computed, stored = _eax_decrypt(cipher, bytes([kb]) * 16, bytes([vb]) * 16, ct)
     if verify_tag and not hmac.compare_digest(computed, stored):
@@ -318,7 +349,7 @@ def decode(path, fmt="pkt", verify_tag=True):
 
 def encode_bytes(xml, fmt="pkt"):
     """Build a PT9 container from XML bytes."""
-    cipher, kb, vb = FORMATS[fmt]
+    cipher, kb, vb = _get_format(fmt)
     payload = _layer_b(_qcompress(xml))
     sealed = _eax_encrypt(cipher, bytes([kb]) * 16, bytes([vb]) * 16, payload)
     return _layer_a_inv(sealed)

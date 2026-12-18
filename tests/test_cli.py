@@ -428,3 +428,62 @@ def test_unpack_topology_json_is_valid(tmp_path: Path) -> None:
     payload = json.loads((out_dir / "topology.json").read_text(encoding="utf-8"))
     assert payload["format"] == "pkt-core/netbox-inventory"
     assert payload["devices"]
+
+
+# --------------------------------------------------------------------------
+# v3.4.0 CLI fixes & features
+# --------------------------------------------------------------------------
+def test_v340_cli_unpack_diff_export_and_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 1. unpack --format / --no-verify
+    damaged = _flip_bit(tmp_path, 0)
+    out_dir = tmp_path / "unpacked_nv"
+    assert main(["unpack", str(damaged), "-o", str(out_dir), "--format", "pkt", "--no-verify", "--no-configs", "--no-topology"]) == 0
+    capsys.readouterr()
+    assert (out_dir / f"{damaged.stem}.xml").exists()
+
+    # 2. export --format mermaid
+    assert main(["export", str(LAB), "--format", "mermaid"]) == 0
+    mmd = capsys.readouterr().out
+    assert mmd.startswith("flowchart LR")
+
+    # 3. diff --json and --ignore-layout
+    lab_xml = decode(LAB).xml
+    moved_xml = lab_xml.replace(b"<X>326.5</X>", b"<X>900.0</X>")
+    if moved_xml == lab_xml:
+        moved_xml = lab_xml.replace(b"<X>", b"<X>", 1)
+    moved_pkt = tmp_path / "moved.pkt"
+    moved_pkt.write_bytes(encode_bytes(moved_xml))
+    assert main(["diff", str(LAB), str(moved_pkt), "--ignore-layout", "--json"]) == 0
+    diff_payload = json.loads(capsys.readouterr().out)
+    assert diff_payload["diff"]["identical"] is True
+
+    # 4. diff --activity rejects stray file_b
+    assert main(["diff", str(ACTIVITY), str(LAB), "--activity", "initial:answer"]) == 2
+    assert "cannot combine" in capsys.readouterr().err
+
+    # 5. config -o DIR deduplicates colliding filenames, unescapes XML entities, and exits 1 when empty
+    dup_cfg_xml = (
+        b"<PACKETTRACER5><NETWORK><DEVICES>"
+        b'<DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>R 1</NAME>'
+        b"<RUNNINGCONFIG><LINE>description A &amp; B</LINE></RUNNINGCONFIG></ENGINE></DEVICE>"
+        b'<DEVICE><ENGINE><TYPE model="2911">Router</TYPE><NAME>R/1</NAME>'
+        b"<RUNNINGCONFIG><LINE>description C &lt; D</LINE></RUNNINGCONFIG></ENGINE></DEVICE>"
+        b"</DEVICES><LINKS/></NETWORK></PACKETTRACER5>"
+    )
+    dup_pkt = tmp_path / "dup_cfg.pkt"
+    dup_pkt.write_bytes(encode_bytes(dup_cfg_xml))
+    cfg_dir = tmp_path / "cfgs"
+    assert main(["config", str(dup_pkt), "-o", str(cfg_dir)]) == 0
+    capsys.readouterr()
+    files = sorted(p.name for p in cfg_dir.glob("*.cfg"))
+    assert files == ["R_1.running.cfg", "R_1_2.running.cfg"]
+    assert (cfg_dir / "R_1.running.cfg").read_text(encoding="utf-8").strip() == "description A & B"
+    assert (cfg_dir / "R_1_2.running.cfg").read_text(encoding="utf-8").strip() == "description C < D"
+
+    empty_cfg_dir = tmp_path / "empty_cfgs"
+    assert main(["config", str(dup_pkt), "--startup", "-o", str(empty_cfg_dir)]) == 1
+    capsys.readouterr()
+    assert not empty_cfg_dir.exists()
+

@@ -51,9 +51,71 @@ def _find_server_pool_for_l2(
 
 
 
+def _vlan_allowed_on_trunk(allowed_expr: str, vlan: str) -> bool:
+    """Return True if ``vlan`` is allowed by a ``switchport trunk allowed vlan`` spec."""
+    expr = allowed_expr.strip().lower()
+    if not expr or expr == "all":
+        return True
+    if expr == "none":
+        return False
+    try:
+        target = int(vlan)
+    except ValueError:
+        return True
+    for part in expr.split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        if "-" in tok:
+            lo_s, _, hi_s = tok.partition("-")
+            try:
+                if int(lo_s) <= target <= int(hi_s):
+                    return True
+            except ValueError:
+                continue
+        else:
+            try:
+                if int(tok) == target:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
+def _matching_router_ifaces(
+    r_st: _DeviceState,
+    ingress_port: str,
+    ing_if: _IfaceState | None,
+    vlan: str | None,
+) -> list[_IfaceState]:
+    """Return active L3 interface(s) on a router handling ``ingress_port`` and ``vlan``."""
+    matched: list[_IfaceState] = []
+    if ing_if is not None and ing_if.shutdown:
+        return matched
+    sub_prefix = f"{ingress_port}."
+    sub_ifaces = [
+        st
+        for name, st in r_st.interfaces.items()
+        if name.startswith(sub_prefix)
+        and not st.shutdown
+        and bool(st.ip)
+        and st.ip != "0.0.0.0"
+    ]
+    if vlan is not None:
+        for sub in sub_ifaces:
+            if sub.encap_dot1q == vlan:
+                matched.append(sub)
+        if matched:
+            return matched
+    if ing_if is not None and bool(ing_if.ip) and ing_if.ip != "0.0.0.0":
+        matched.append(ing_if)
+    elif vlan is None and sub_ifaces:
+        matched.extend(sub_ifaces)
+    return matched
+
+
 def resolve_dhcp_clients(out: dict[str, _DeviceState]) -> None:
     """Resolve DHCP-obtained default gateway and DNS server for DHCP-enabled end devices."""
-    # Resolve DHCP-obtained default gateway and DNS server for DHCP-enabled end devices.
     ip_owner: dict[str, tuple[str, str]] = {}
     for dname, dev_st in out.items():
         if not dev_st.powered:
@@ -70,7 +132,7 @@ def resolve_dhcp_clients(out: dict[str, _DeviceState]) -> None:
             or st.default_gateway not in ("", "0.0.0.0")
         ):
             continue
-        queue: deque[tuple[str, str]] = deque()
+        queue: deque[tuple[str, str, str | None]] = deque()
         for iname, (peer_dev, peer_port, _ctype) in st.peers.items():
             local_if = st.interfaces.get(iname)
             if local_if is not None and local_if.shutdown:
@@ -81,58 +143,106 @@ def resolve_dhcp_clients(out: dict[str, _DeviceState]) -> None:
             peer_if = peer_st.interfaces.get(peer_port)
             if peer_if is not None and peer_if.shutdown:
                 continue
-            queue.append((peer_dev, peer_port))
+            queue.append((peer_dev, peer_port, None))
 
-        visited: set[str] = {st.name}
+        visited: set[tuple[str, str | None]] = {(st.name, None)}
         l2_routers: list[tuple[_DeviceState, _IfaceState]] = []
         l2_servers: list[_DeviceState] = []
         while queue:
-            cur_dev, ingress_port = queue.popleft()
+            cur_dev, ingress_port, cur_vlan = queue.popleft()
             cur_st = out[cur_dev]
             ckind = cur_st.kind.lower()
             ing_if = cur_st.interfaces.get(ingress_port)
-            if ckind == "router" or (
+            if ckind == "router":
+                for r_if in _matching_router_ifaces(cur_st, ingress_port, ing_if, cur_vlan):
+                    l2_routers.append((cur_st, r_if))
+                continue
+            if (
                 ckind == "multilayerswitch"
                 and ing_if is not None
                 and bool(ing_if.ip)
                 and ing_if.ip != "0.0.0.0"
             ):
-                if ing_if is not None and not ing_if.shutdown:
+                if not ing_if.shutdown:
                     l2_routers.append((cur_st, ing_if))
                 continue
             if ckind == "server":
-                l2_servers.append(cur_st)
+                if cur_st not in l2_servers:
+                    l2_servers.append(cur_st)
                 continue
             if ckind not in ("switch", "multilayerswitch", "hub", "bridge", "accesspoint"):
                 continue
-            if cur_dev in visited:
+
+            active_vlan: str | None = cur_vlan
+            if ckind in ("switch", "multilayerswitch") and ing_if is not None:
+                if ing_if.switchport_mode == "trunk":
+                    active_vlan = cur_vlan if cur_vlan is not None else ing_if.native_vlan
+                    if (
+                        active_vlan is not None
+                        and ing_if.trunk_allowed_vlans
+                        and not _vlan_allowed_on_trunk(ing_if.trunk_allowed_vlans, active_vlan)
+                    ):
+                        continue
+                else:
+                    port_vlan = ing_if.access_vlan or "1"
+                    if cur_vlan is not None and port_vlan != cur_vlan:
+                        continue
+                    active_vlan = port_vlan
+
+            visit_key = (cur_dev, active_vlan)
+            if visit_key in visited:
                 continue
-            visited.add(cur_dev)
-            ing_access = (
-                ing_if.access_vlan
-                if (ing_if is not None and ing_if.switchport_mode == "access")
-                else None
-            )
+            visited.add(visit_key)
+
+            # Multilayer switch SVI acting as L3 gateway / DHCP relay for active_vlan
+            if ckind == "multilayerswitch" and active_vlan is not None:
+                svi = cur_st.interfaces.get(f"Vlan{active_vlan}")
+                if (
+                    svi is not None
+                    and not svi.shutdown
+                    and bool(svi.ip)
+                    and svi.ip != "0.0.0.0"
+                ):
+                    l2_routers.append((cur_st, svi))
+
             for pname, (ndev, nport, _ct) in cur_st.peers.items():
-                if ndev in visited:
+                if pname == ingress_port:
                     continue
                 pif = cur_st.interfaces.get(pname)
                 if pif is not None and pif.shutdown:
                     continue
                 if (
-                    ing_access is not None
+                    ckind == "multilayerswitch"
                     and pif is not None
-                    and pif.switchport_mode == "access"
-                    and pif.access_vlan != ing_access
+                    and bool(pif.ip)
+                    and pif.ip != "0.0.0.0"
                 ):
                     continue
+
+                next_vlan: str | None = active_vlan
+                if ckind in ("switch", "multilayerswitch") and active_vlan is not None:
+                    if pif is not None and pif.switchport_mode == "trunk":
+                        if pif.trunk_allowed_vlans and not _vlan_allowed_on_trunk(
+                            pif.trunk_allowed_vlans, active_vlan
+                        ):
+                            continue
+                        next_vlan = active_vlan
+                    else:
+                        egress_vlan = (pif.access_vlan if pif is not None else "1") or "1"
+                        if egress_vlan != active_vlan:
+                            continue
+                        # Untagged access port: frame leaves without an 802.1Q tag
+                        next_vlan = None
+
                 nst = out.get(ndev)
                 if nst is None or not nst.powered:
                     continue
                 nif = nst.interfaces.get(nport)
                 if nif is not None and nif.shutdown:
                     continue
-                queue.append((ndev, nport))
+                if (ndev, next_vlan) in visited and nst.kind.lower() not in ("router", "server"):
+                    continue
+                queue.append((ndev, nport, next_vlan))
 
         resolved_gw = ""
         resolved_dns = ""
@@ -149,6 +259,8 @@ def resolve_dhcp_clients(out: dict[str, _DeviceState]) -> None:
                     continue
                 srv_st = out.get(owner[0])
                 if srv_st is not None and srv_st.powered:
+                    if srv_st.kind.lower() == "server" and not srv_st.server_dhcp_enabled:
+                        continue
                     found = _find_pool_for_ip(srv_st, r_if.ip)
                     if found and found[0]:
                         resolved_gw, resolved_dns = found
@@ -168,10 +280,9 @@ def resolve_dhcp_clients(out: dict[str, _DeviceState]) -> None:
         if resolved_gw:
             st.default_gateway = resolved_gw
             st.flat_props["Default Gateway"] = resolved_gw
-            if (
-                "FastEthernet0" in st.interfaces
-                or "Ports/FastEthernet0/Default Gateway" in st.flat_props
-            ):
+            for nic_name in st.interfaces:
+                st.flat_props[f"Ports/{nic_name}/Default Gateway"] = resolved_gw
+            if "Ports/FastEthernet0/Default Gateway" in st.flat_props:
                 st.flat_props["Ports/FastEthernet0/Default Gateway"] = resolved_gw
             if resolved_dns and st.dns_server in ("", "0.0.0.0"):
                 st.dns_server = resolved_dns

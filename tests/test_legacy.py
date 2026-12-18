@@ -152,6 +152,143 @@ def test_short_non_container_error_says_legacy_was_ruled_out() -> None:
         decode_bytes(b"\x00" * 12)
 
 
+def test_fake_legacy_header_and_short_buffers_are_rejected() -> None:
+    """Crafted 6B/20B buffers with zlib magic but invalid stream must not match legacy."""
+    # 6 bytes is below the 12-byte minimum valid qCompress payload.
+    fake_6 = layer_b(b"\x00\x00\x00\x05\x78\x9c")
+    with pytest.raises(TruncatedFileError):
+        detect_format(fake_6)
+
+    # 20 bytes with valid-looking 6-byte header but garbage zlib body.
+    fake_20 = layer_b(b"\x00\x00\x00\x05\x78\x9c" + b"NOT_VALID_ZLIB")
+    with pytest.raises(FormatError):
+        detect_format(fake_20)
+
+    # 6-byte OOM payload targeting legacy probe must be rejected without allocating 2 GiB.
+    oom_6 = layer_b(struct.pack(">I", 1 << 31) + b"\x78\x9c")
+    with pytest.raises(TruncatedFileError):
+        decode_bytes(oom_6)
+
+    # Explicit candidates=['pkt', 'legacy'] on 10B and 14B non-legacy raises TruncatedFileError.
+    for size in (10, 14):
+        with pytest.raises(TruncatedFileError):
+            detect_format(b"\x00" * size, candidates=["pkt", "legacy"])
+
+
+def test_detect_propagates_unsupported_cipher_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Backend unavailability must not be masked as a corrupt-container FormatError."""
+    from pkt_core.crypto import ciphers as ciphers_mod
+    from pkt_core.errors import UnsupportedCipherError
+
+    valid_pkt = encode_bytes(b"<PACKETTRACER5/>", "pkt")
+    valid_legacy = encode_bytes(b"<PACKETTRACER5/>", "legacy")
+    valid_sm = encode_bytes(b"<PACKETTRACER5/>", "sm")
+
+    # Mask Rust and force PKT_CORE_BACKEND=rust -> UnsupportedCipherError for modern,
+    # while legacy still decodes because it uses no block cipher.
+    monkeypatch.setenv("PKT_CORE_DISABLE_RUST", "1")
+    monkeypatch.setenv("PKT_CORE_BACKEND", "rust")
+    ciphers_mod._reset_rust_probe()
+    try:
+        with pytest.raises(UnsupportedCipherError):
+            detect_format(valid_pkt)
+        with pytest.raises(UnsupportedCipherError):
+            decode_bytes(valid_pkt)
+        with pytest.raises(UnsupportedCipherError):
+            decode_bytes(valid_pkt, verify_tag=False)
+        assert detect_format(valid_legacy) == "legacy"
+        assert decode_bytes(valid_legacy).xml == b"<PACKETTRACER5/>"
+    finally:
+        monkeypatch.delenv("PKT_CORE_BACKEND", raising=False)
+        monkeypatch.delenv("PKT_CORE_DISABLE_RUST", raising=False)
+        ciphers_mod._reset_rust_probe()
+
+    # On gcrypt (which lacks CAST-256), mixed detection must report skipped formats cleanly
+    # and sm-only detection must raise UnsupportedCipherError.
+    if "gcrypt" in ciphers_mod.available_backends():
+        monkeypatch.setenv("PKT_CORE_BACKEND", "gcrypt")
+        with pytest.raises(FormatError, match="skipped \\(unsupported cipher\\): sm, userapp"):
+            detect_format(valid_sm)
+        with pytest.raises(UnsupportedCipherError):
+            detect_format(valid_sm, candidates=["sm"])
+
+
+def test_decode_bytes_single_pass_avoids_double_cmac(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Auto-detected decode_bytes verifies and decrypts in one pass (no duplicate CMAC)."""
+    from pkt_core.crypto import primitives as prim
+
+    valid_pkt = encode_bytes(b"<PACKETTRACER5><N>hello</N></PACKETTRACER5>", "pkt")
+    calls: list[str] = []
+    orig_try = prim._eax_try_open
+
+    def spy_try(cipher_name: str, key: bytes, iv: bytes, data: bytes) -> bytes | None:
+        calls.append(cipher_name)
+        return orig_try(cipher_name, key, iv, data)
+
+    def boom_open(*_a: object, **_k: object) -> object:
+        raise AssertionError("decode_bytes(verify_tag=True) should not fall back to eax_open")
+
+    monkeypatch.setattr("pkt_core.codec.container._eax_try_open", spy_try)
+    monkeypatch.setattr("pkt_core.codec.container.eax_open", boom_open)
+
+    decoded = decode_bytes(valid_pkt)
+    assert decoded.format_name == "pkt"
+    assert decoded.xml == b"<PACKETTRACER5><N>hello</N></PACKETTRACER5>"
+    assert calls == ["twofish"]
+
+
+def test_non_native_eax_and_decode_branches(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Exercise pure/gcrypt EAX fallback, IntegrityError, verify_tag=False, and file I/O."""
+    from pkt_core.codec.container import decode, encode
+    from pkt_core.crypto import ciphers as ciphers_mod
+    from pkt_core.crypto import primitives as prim
+    from pkt_core.errors import IntegrityError
+
+    xml = b"<PACKETTRACER5><VERSION>9.0.1.0858</VERSION></PACKETTRACER5>"
+    for backend in ("pure", "gcrypt"):
+        if backend not in ciphers_mod.available_backends():
+            continue
+        monkeypatch.setenv("PKT_CORE_BACKEND", backend)
+        blob = encode_bytes(xml, "pkt")
+        assert detect_format(blob) == "pkt"
+        dec = decode_bytes(blob)
+        assert dec.xml == xml
+        assert decode_bytes(blob, fmt="pkt").xml == xml
+        # Re-encoding unchanged XML with original= reuses payload byte-for-byte
+        assert encode_bytes(xml, "pkt", original=dec) == blob
+        # Tampered tag raises IntegrityError when fmt is forced & verify_tag=True
+        tampered = blob[:-1] + bytes([blob[-1] ^ 0xFF])
+        with pytest.raises(IntegrityError):
+            decode_bytes(tampered, fmt="pkt", verify_tag=True)
+        # verify_tag=False skips tag check on explicit fmt and on auto-detect fallback
+        with pytest.raises(FormatError):
+            decode_bytes(tampered, fmt=None, verify_tag=True)
+        # Direct primitives coverage (truncated input & non-native verify/open)
+        with pytest.raises(TruncatedFileError):
+            prim._eax_try_open("twofish", b"\x89" * 16, b"\x10" * 16, b"\x00" * 4)
+        with pytest.raises(TruncatedFileError):
+            prim.eax_open("twofish", b"\x89" * 16, b"\x10" * 16, b"\x00" * 4)
+        assert prim.eax_verify("twofish", b"\x89" * 16, b"\x10" * 16, b"\x00" * 32) is False
+        opened = prim.eax_open("twofish", b"\x89" * 16, b"\x10" * 16, b"\x00" * 32)
+        assert opened.valid is False
+        # Empty candidates list raises FormatError("...no candidate formats...")
+        with pytest.raises(FormatError, match="no candidate formats"):
+            detect_format(blob, candidates=[])
+        # Explicit legacy decode works too
+        leg = encode_bytes(xml, "legacy")
+        assert decode_bytes(leg, fmt="legacy").xml == xml
+        # File decode/encode round-trip
+        out_file = tmp_path / f"sample_{backend}.pkt"
+        encode(out_file, xml, "pkt")
+        assert decode(out_file).xml == xml
+
+
 # --------------------------------------------------------------------------
 # Real corpus (runs when corpus/ has been fetched)
 # --------------------------------------------------------------------------

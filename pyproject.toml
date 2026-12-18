@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "packet-tracer-pkt-format"
-version = "3.3.2"
+version = "3.4.0"
 description = "Read, write, generate, and auto-grade Cisco Packet Tracer .pkt/.pka files offline: byte-exact codec, typed models, and a reverse-engineering reference"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -58,6 +58,7 @@ dev = [
   "pytest>=7.4",
   "pytest-cov>=4.1",
   "mypy>=1.8",
+  "ruff>=0.4",
   "hypothesis>=6.90",
   "build>=1.0.0",
   "twine>=4.0.0",

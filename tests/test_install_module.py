@@ -126,3 +126,28 @@ def test_exhausting_all_bays_raises(lab, router):
     assert _occupied(lab, router) == [0, 1, 2, 3]
     with pytest.raises(ValueError, match="no empty"):
         lab.install_module(router, "HWIC-2T")
+
+
+def test_install_module_rejects_incompatible_slot_type(lab, router):
+    """An eSfpModule (GLC-T) must not be jammed into a 2911's eInterfaceCard bay."""
+    with pytest.raises(ValueError, match="eSfpModule"):
+        lab.install_module(router, "GLC-T")
+    assert _occupied(lab, router) == []
+
+
+def test_install_module_supports_sfp_and_network_module_bays(lab):
+    isr = lab.add_device("ISR4331", "ISR1", 100, 100)
+    lab.install_module(isr, "GLC-T")
+    sfps = [
+        s for s in lab._els[isr].find("ENGINE").iter("SLOT")
+        if s.findtext("TYPE") == "eSfpModule"
+    ]
+    assert sfps[0].findtext("MODULE/MODEL") == "GLC-T"
+
+    r2811 = lab.add_device("2811", "R2811", 300, 100)
+    lab.install_module("R2811", "NM-4A/S")
+    nms = [
+        s for s in lab._els[r2811].find("ENGINE").iter("SLOT")
+        if s.findtext("TYPE") == "eNetworkModule"
+    ]
+    assert nms[0].findtext("MODULE/MODEL") == "NM-4A/S"

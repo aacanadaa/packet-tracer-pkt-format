@@ -28,7 +28,10 @@ import sys
 import uuid
 import xml.etree.ElementTree as ET
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in (os.path.join(_REPO, "src"), _REPO):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 from pkt_core.codec.container import decode, decode_bytes, encode  # noqa: E402
 
 ETH = re.compile(r"^(FastEthernet|GigabitEthernet|Ethernet)\d")
@@ -45,7 +48,8 @@ def harvest(saves_dir):
             xml = decode(f, verify_tag=True).xml
         except Exception:
             continue
-        ref_block.clear(); ref_model.clear()
+        ref_block.clear()
+        ref_model.clear()
         for m in re.finditer(rb"<DEVICE>.*?</DEVICE>", xml, re.S):
             blk = m.group(0)
             sid = re.search(rb"<SAVE_REF_ID>([^<]*)</SAVE_REF_ID>", blk)
@@ -103,7 +107,8 @@ def build(seed_pkt, models, ports, out_pkt, core_model="2960-24TT"):
         eng = el.find("ENGINE")
         for e in list(eng.findall("SAVE_REF_ID")):
             eng.remove(e)
-        sid = ET.SubElement(eng, "SAVE_REF_ID"); sid.text = "save-ref-id:%d" % (base_id + idx)
+        sid = ET.SubElement(eng, "SAVE_REF_ID")
+        sid.text = "save-ref-id:%d" % (base_id + idx)
         logical = el.find("WORKSPACE/LOGICAL")
         mem_el = el.find("WORKSPACE/LOGICAL/MEM_ADDR")
         if mem_el is None and logical is not None:
@@ -165,7 +170,7 @@ def build(seed_pkt, models, ports, out_pkt, core_model="2960-24TT"):
         c = i // 22
         add_link(ref, port, da, cores[c][0], "FastEthernet0/%d" % (2 + i % 22), cores[c][1])
     for k in range(ncore - 1):
-        add_link(cores[k][0], "GigabitEthernet0/1", cores[k][1], cores[k + 1][0], "GigabitEthernet0/1", cores[k + 1][1])
+        add_link(cores[k][0], "GigabitEthernet0/2", cores[k][1], cores[k + 1][0], "GigabitEthernet0/1", cores[k + 1][1])
 
     encode(out_pkt, ET.tostring(base, encoding="unicode").encode("utf-8"), "pkt")
     return len(devs.findall("DEVICE")), len(links.findall("LINK"))

@@ -65,6 +65,43 @@ class CodecTests(unittest.TestCase):
         self.assertEqual(pt9._layer_a_inv(pt9._layer_a(data)), data)
         self.assertEqual(pt9._layer_b(pt9._layer_b(data)), data)
 
+    def test_truncated_and_unknown_format_raise_packet_tracer_error(self):
+        for bad in (b"", b"1234", b"\x00" * 15):
+            with self.assertRaises(pt9.PacketTracerError):
+                pt9.decode_bytes(bad, "pkt", verify_tag=True)
+            with self.assertRaises(pt9.PacketTracerError):
+                pt9.decode_bytes(bad, "pkt", verify_tag=False)
+        with self.assertRaises(pt9.PacketTracerError):
+            pt9.decode_bytes(b"\x00" * 32, "unknown")
+        with self.assertRaises(pt9.PacketTracerError):
+            pt9.encode_bytes(b"<A/>", "unknown")
+
+    def test_block_cipher_handle_rejects_short_block(self):
+        with pt9._block_cipher("twofish", b"\x89" * 16) as handle:
+            with self.assertRaises(pt9.PacketTracerError):
+                handle(b"\x00" * 4)
+
+    def test_quncompress_wraps_zlib_and_guards_bombs(self):
+        import struct
+        import zlib
+
+        with self.assertRaises(pt9.PacketTracerError):
+            pt9._quncompress(struct.pack(">I", 5) + b"not-zlib")
+        # Bomb: 1 MiB zeros declaring 10 bytes
+        bomb = struct.pack(">I", 10) + zlib.compress(b"\x00" * (1024 * 1024))
+        with self.assertRaises(pt9.PacketTracerError):
+            pt9._quncompress(bomb)
+        # Trailing garbage after valid zlib stream
+        good = pt9._qcompress(b"<PACKETTRACER5/>")
+        with self.assertRaises(pt9.PacketTracerError):
+            pt9._quncompress(good + b"trailing")
+        # Truncated zlib stream with huge declared length
+        with self.assertRaises(pt9.PacketTracerError):
+            pt9._quncompress(struct.pack(">I", (1 << 31) - 1) + b"\x78\x9c")
+        # Implausible length
+        with self.assertRaises(pt9.PacketTracerError):
+            pt9._quncompress(struct.pack(">I", 1 << 31) + good[4:])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -54,9 +54,9 @@ $ python -m pytest tests/               # the bar is 0 failures
 ```
 
 Do **not** pass `-q`: `pyproject.toml` already sets
-`addopts = "-q --strict-markers -m 'not corpus'"`, so a second `-q` makes it `-qq`
+`addopts = "-q --strict-markers -m 'not corpus and not artefact'"`, so a second `-q` makes it `-qq`
 and suppresses the summary line entirely — you get dots and no count. The default
-run deselects the slow corpus tests; opt into those with `-m corpus`.
+run deselects the slow corpus and artefact tests; opt into those with `-m corpus` / `-m artefact`.
 
 Observed with `pkt_core_native` installed, at this commit:
 
@@ -69,18 +69,17 @@ the skip count as environmental: the Rust-accelerator tests skip when
 `pkt_core_native` is absent, so a large skip count means a missing optional
 accelerator, not a broken checkout.
 
-Optional but faster: `pip install pkt_core_native` gives the Rust cipher
-accelerator (~100x). `libgcrypt` is a further optional accelerator. **Neither is
+Optional but faster: install prebuilt `pkt-core-native` wheels from the GitHub Pages
+PEP 503 index (`pip install --no-deps --index-url https://aacanadaa.github.io/packet-tracer-pkt-format/simple/ pkt-core-native`)
+or build from source (`pip install --no-build-isolation ./native/pkt_core_native`) for the
+Rust cipher accelerator (~100x). `libgcrypt` is a further optional accelerator. **Neither is
 required** — the pure-Python path is complete.
 
 Sanity check that you are ready to author:
 
 ```python
-from pkt_core import decode_bytes, encode_bytes        # codec works
-import sys; sys.path.insert(0, "tools"); sys.path.insert(0, ".")
-import lab_api                                          # authoring works
-models, modules = lab_api.load_templates("tools/device_templates.json")
-lab = lab_api.Lab("tools/network_seed.xml", models, modules)
+from pkt_core import Lab, decode_bytes, encode_bytes   # codec + bundled authoring API
+lab = Lab()                                            # uses bundled src/pkt_core/data/ assets
 print(lab.device_names())   # 7 seed names - see the PITFALL section
 ```
 
@@ -122,7 +121,7 @@ Nothing is required to author a file.
 
 ```python
 from pkt_core import decode, decode_bytes, encode_bytes   # container level
-from pkt_core.models import Lab                           # not re-exported by pkt_core
+from pkt_core.models import Lab                           # model Lab (pkt_core.Lab is the builder)
 
 container = decode("lab.pkt")                   # verifier-based format detection
 container.root_tag, container.is_activity       # 'PACKETTRACER5', False
@@ -148,11 +147,12 @@ out = encode_bytes(lab.to_xml(), container.format_name)   # byte-exact if unmodi
 ```
 
 `root_tag` / `is_activity` live on the **container**; `version` lives on the **lab**.
-`Lab` is not exported from the `pkt_core` package root — import it from `pkt_core.models`.
+Note that `from pkt_core import Lab` exports the **builder** (`pkt_core.builder.Lab`);
+import the read/inspect model class from `pkt_core.models import Lab`.
 
-CLI: `pkt info | unpack | pack | diff | export | audit | grade`.
+CLI: `pkt info | unpack | pack | diff | export | audit | grade | instructions | config`.
 `pkt unpack` emits XML + container metadata + per-device IOS configs + a topology graph.
-`pkt audit lab.pkt --bundled-templates` (or `--templates tools/device_templates.json`)
+`pkt audit lab.pkt --bundled-templates` (or `--templates src/pkt_core/data/device_templates.json`)
 prints raw **and** distinct counts for every service family and exits non-zero on
 any duplicate — see the "if the validator prints a count" rule below. Run it on
 anything you generate from harvested templates.
@@ -164,14 +164,12 @@ in Python via `from pkt_core import grade_file, grade_batch, grade_lab, grade_by
 Models are **views over a lossless tree**: untouched bytes are emitted verbatim,
 so data loss is impossible. Unrecognised elements surface in `extra_fields`.
 
-### 2. `tools/lab_api.py` — author from scratch
+### 2. `pkt_core.builder` / `tools/lab_api.py` — author from scratch
 
 ```python
-import sys; sys.path.insert(0, "tools"); sys.path.insert(0, ".")
-import lab_api
+from pkt_core import Lab        # or: import lab_api from tools/
 
-models, modules = lab_api.load_templates("tools/device_templates.json")
-lab = lab_api.Lab("tools/network_seed.xml", models, modules)
+lab = Lab()                     # loads bundled src/pkt_core/data/ seed & templates
 
 lab.prune_seed_devices()        # <-- DO THIS unless you want the seed devices
 r  = lab.add_device("2911", "R1", 250, 350, install="HWIC-2T",
@@ -327,7 +325,7 @@ information. The same bug class produced leftover service records (Rule 4).
 
 `tools/lab_api.py` now exposes `add_device(..., power=None)` and
 `normalise_device_power()` to repair an existing file in place, and
-`tools/device_templates.json` records `"power_normalised": ["3650-24PS"]`.
+`src/pkt_core/data/device_templates.json` records `"power_normalised": ["3650-24PS"]`.
 
 **But power has two levels, and only the device level is inherited for you.**
 `<ENGINE><POWER>` is the device's on/off switch; `<PORT><POWER>` is the
@@ -886,7 +884,7 @@ declaration order, and give each block to the **shortest column that can hold
 it**. Then call the single writer with `--no-repack`:
 
 ```console
-$ tools/finalise_lab.py lab.pkt --templates tools/device_templates.json --no-repack
+$ tools/finalise_lab.py lab.pkt --templates src/pkt_core/data/device_templates.json --no-repack
 ```
 
 `--no-repack` is not optional once you own the placement, because the repack
@@ -1063,10 +1061,10 @@ the repo root with the venv active.
 | # | Command | Proves | Non-zero when |
 |---|---|---|---|
 | 0 | `python3 tools/audit_links.py lab.pkt` | **every cabled port is brought up by the configuration that ships with it** — no missing interface block, no shutdown, no routed-and-trunk port, no trunk facing an access port | any link endpoint would not come up (exit 1) |
-| 1 | `python3 tools/finalise_lab.py lab.pkt --templates tools/device_templates.json --tiers build/tier_map.json` | the single writer: sanitises un-authored fields, repacks, then **re-gates the bytes actually written** — layout, audit, and byte-exact decode round-trip | layout violation, audit finding, or round-trip DIFFERS (exit 1) |
+| 1 | `python3 tools/finalise_lab.py lab.pkt --templates src/pkt_core/data/device_templates.json --tiers build/tier_map.json` | the single writer: sanitises un-authored fields, repacks, then **re-gates the bytes actually written** — layout, audit, and byte-exact decode round-trip | layout violation, audit finding, or round-trip DIFFERS (exit 1) |
 | 2 | `python3 tools/check_layout.py lab.pkt` | geometry — label boxes, on-page, coincidence, NN spacing | any overlap, off-page icon, coincident pair, unreadable file (exit 1) |
 | 3 | `python3 tools/check_readability.py lab.pkt` | **the model is legible** — crossings per cable and cable-length percentiles, exiting non-zero above a threshold. Geometry and legibility are different properties and `check_layout.py` only measures the first |
-| 4 | `pkt audit lab.pkt --templates tools/device_templates.json` | raw **and** distinct counts per service family, template leftovers | any duplicate — i.e. a count that was never distinct (exit 1) |
+| 4 | `pkt audit lab.pkt --templates src/pkt_core/data/device_templates.json` | raw **and** distinct counts per service family, template leftovers | any duplicate — i.e. a count that was never distinct (exit 1) |
 | 5 | `python3 tools/audit_ios_commands.py --artifact lab.pkt --corpus <corpus>` | every config line against the attested corpus | a **suspicious** signature (exit **2**). Unattested-but-plausible lines are reported and do *not* fail — 136 of 235 signatures are normally UNATTESTED, so exit 0 here is the expected state |
 | 6 | `python3 tools/pt_accept.py lab.pkt control.pkt` | Packet Tracer actually opens it — verdict read from the window title | `Incompatible File` for the lab but not the control (exit 1) |
 | 7 | `python3 tools/pt_runtime_verify.py --artifact lab.pkt` | it renders, converges and passes traffic | load failure, unreachable host |
@@ -1279,8 +1277,8 @@ runs the grading engine.
 | `tools/legacy_probe.py` | standalone legacy-container probe |
 | `tools/bench_crypto_backends.py` | compare Rust / libgcrypt / pure Python |
 
-Shipped libraries: `tools/device_templates.json` (137 models, 78 modules),
-`tools/device_shapes.json`, `tools/network_seed.xml`, `tools/activity_skeleton.xml`.
+Shipped libraries: `src/pkt_core/data/device_templates.json` (137 models, 78 modules),
+`tools/device_shapes.json`, `src/pkt_core/data/network_seed.xml`, `tools/activity_skeleton.xml`.
 
 ## A worked example of all thirteen rules
 

@@ -21,6 +21,17 @@ __all__ = ["layer_a", "layer_a_inverse", "layer_b", "deobfuscate", "obfuscate"]
 _MASK: Final[int] = 0xFF
 
 
+_PERIOD: Final[int] = 256
+
+
+def _xor_periodic(buf: bytes, pattern: bytes) -> bytes:
+    """XOR non-empty ``buf`` with ``pattern`` tiled to ``len(buf)`` via C-level int XOR."""
+    n = len(buf)
+    q, r = divmod(n, len(pattern))
+    mask = pattern * q + pattern[:r]
+    return (int.from_bytes(buf, "big") ^ int.from_bytes(mask, "big")).to_bytes(n, "big")
+
+
 def layer_a(buf: bytes) -> bytes:
     """Map file bytes ``F`` to AEAD input ``C``.
 
@@ -38,7 +49,11 @@ def layer_a(buf: bytes) -> bytes:
         The AEAD input (ciphertext || tag domain).
     """
     n = len(buf)
-    return bytes(buf[n - 1 - i] ^ ((n * (1 - i)) & _MASK) for i in range(n))
+    if n == 0:
+        return b""
+    m = min(n, _PERIOD)
+    pattern = bytes((n * (1 - i)) & _MASK for i in range(m))
+    return _xor_periodic(buf[::-1], pattern)
 
 
 def layer_a_inverse(buf: bytes) -> bytes:
@@ -50,7 +65,11 @@ def layer_a_inverse(buf: bytes) -> bytes:
         F[j] = C[n - 1 - j] ^ ((n * (1 - (n - 1 - j))) & 0xFF)
     """
     n = len(buf)
-    return bytes(buf[n - 1 - j] ^ ((n * (1 - (n - 1 - j))) & _MASK) for j in range(n))
+    if n == 0:
+        return b""
+    m = min(n, _PERIOD)
+    pattern = bytes((n * (1 - (n - 1 - j))) & _MASK for j in range(m))
+    return _xor_periodic(buf[::-1], pattern)
 
 
 def layer_b(buf: bytes) -> bytes:
@@ -60,7 +79,11 @@ def layer_b(buf: bytes) -> bytes:
     directions. Aliases :func:`deobfuscate` and :func:`obfuscate` document intent.
     """
     n = len(buf)
-    return bytes(v ^ ((n - i) & _MASK) for i, v in enumerate(buf))
+    if n == 0:
+        return b""
+    m = min(n, _PERIOD)
+    pattern = bytes((n - i) & _MASK for i in range(m))
+    return _xor_periodic(buf, pattern)
 
 
 #: Intent-revealing alias for the read path (AEAD plaintext -> qCompress payload).

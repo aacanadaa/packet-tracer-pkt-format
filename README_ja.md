@@ -32,7 +32,7 @@ $ pip install --no-deps --index-url https://aacanadaa.github.io/packet-tracer-pk
 # --index-url と --no-deps の併用で PyPI へのフォールバックを防ぎます。
 ```
 
-リリースタグ指定（例: `@v3.3.2`）、[GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) からの `.whl` ダウンロード、コンテナイメージ `ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`（`pkt_core_native` 同梱）でも利用できます。PyPI に残っている旧版 `0.4.1` はメンテナンスされていません。
+リリースタグ指定（例: `@v3.4.0`）、[GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) からの `.whl` ダウンロード、コンテナイメージ `ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`（`pkt_core_native` 同梱）でも利用できます。PyPI に残っている旧版 `0.4.1` はメンテナンスされていません。
 
 Python 3.10 以上と `pydantic` が必要です。ピュア Python による Twofish、Serpent、CAST-256 実装を内蔵しており、`pkt_core_native` または `libgcrypt` がある場合は自動的に優先使用されます。
 
@@ -61,7 +61,8 @@ $ pkt grade        master.pka --rubric                            # 採点ルー
 デコード、確認、バイト単位の再エンコード：
 
 ```python
-from pkt_core import Lab, decode, encode_bytes
+from pkt_core import decode, encode_bytes
+from pkt_core.models import Lab
 
 container = decode("my_lab.pkt")
 lab = Lab.from_bytes(container.xml)
@@ -71,7 +72,7 @@ print(len(lab.devices), "devices,", len(lab.links), "links")
 rebuilt = encode_bytes(container.xml, container.format_name, original=container)
 ```
 
-オフラインでのラボ構築（`Lab` にはシード XML、146 種類の機器テンプレート、78 種類のモジュールテンプレートが同梱されています）：
+オフラインでのラボ構築（`Lab` にはシード XML、137 種類の機器テンプレート、78 種類のモジュールテンプレートが同梱されています）：
 
 ```python
 from pkt_core import Lab
