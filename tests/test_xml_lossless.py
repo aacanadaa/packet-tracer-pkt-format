@@ -226,6 +226,29 @@ def test_synthesized_element_reports_dirty_and_epilogue_guard() -> None:
     assert text(b"raw\x03<keep>").data == b"raw\x03<keep>"
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'<A "x>y" z="1"><B/></A>',
+        b"<A 'a>b' c='2'/>",
+        b'<A =foo z="1"><B/></A>',
+        b'<A ">>>" ok="yes"></A>',
+    ],
+)
+def test_parse_attrs_handles_stray_gt_and_malformed_equals(raw: bytes) -> None:
+    doc = parse_xml_bytes(raw)
+    root = doc.root
+    assert root.tag == "A"
+    assert doc.to_bytes() == raw
+    # Valid attributes after malformed tokens survive.
+    if b'z="1"' in raw:
+        assert root.get("z") == "1"
+    if b"c='2'" in raw:
+        assert root.get("c") == "2"
+    if b'ok="yes"' in raw:
+        assert root.get("ok") == "yes"
+
+
 # --------------------------------------------------------------------------
 # Real corpus (runs when fetched)
 # --------------------------------------------------------------------------

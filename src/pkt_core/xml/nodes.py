@@ -478,8 +478,13 @@ def _parse_attrs(raw: bytes) -> list[tuple[bytes, bytes, bytes]]:
                 i = j
         else:
             value = b""
+            if i < n and body[i] == 0x3E:
+                i += 1
         if name:
             attrs.append((name, value, b""))
+        elif i == name_start:
+            # Guarantee forward progress on any unexpected delimiter byte.
+            i += 1
     return attrs
 
 
