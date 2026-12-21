@@ -10,9 +10,9 @@ items were tested by generating a file and loading it in Packet Tracer.
 | Physical scene placement | `<WORKSPACE><PHYSICAL>`, `<PHYSICAL_CPUR>` | ✅ (remap to existing node) |
 | Power on/off | `<ENGINE><POWER>` | ✅ verified |
 | Modules | `<ENGINE><MODULE>/<SLOT>/<MODULE><MODEL>` | ✅ verified |
-| Copper cable | `<LINK><TYPE>eCopper`, `eStraightThrough` | ✅ verified |
+| Copper cable | `<LINK><TYPE>eCopper`, `eStraightThrough` / `eCrossOver` (`kind="crossover"`) | ✅ verified |
 | Serial cable | `<LINK><TYPE>eSerial` + `DCEDEV/DCEPORT` | ✅ cable loads |
-| IOS running-config | `<ENGINE><RUNNINGCONFIG><LINE>` | ✅ verified |
+| IOS running-config | `<ENGINE><RUNNINGCONFIG><LINE>`; `sync_router_ports()` mirrors physical router ports into `<PORT><POWER>/<IP>/<SUBNET>` on `save()`/`to_bytes()` | ✅ verified |
 | End-device IP / DHCP | NIC `<PORT><IP>/<SUBNET>/<PORT_GATEWAY>/<PORT_DHCP_ENABLE>` | ✅ verified |
 | OS image / boot | `<OS_IMAGE>`, `<OS_FILE_NAME>`, config register | 📖 read (set untested) |
 | Wireless, AP/SSID, clusters | section-specific | 📖 read |
@@ -90,8 +90,9 @@ Copper links are fully synthable:
 ```
 
 Requirements: `<FROM>`/`<TO>` = device `SAVE_REF_ID`s, `<PORT>` names that exist
-on those devices, and a matching cable `<TYPE>`.  The `*_MEM_ADDR` values are
-not validated (PT rebinds).
+on those devices, and a matching cable `<TYPE>`.  Pass `kind="crossover"` to emit
+`eCrossOver` (needed between a router port and a host/server NIC in PT 9.0.1, or
+between like devices).  The `*_MEM_ADDR` values are not validated (PT rebinds).
 
 **Serial** uses `<TYPE>eSerial</TYPE>` with `<FROM>/<TO>` = device `SAVE_REF_ID`s
 and `<DCEDEV>/<DCEPORT>` naming the DCE end.  `lab_api.link(kind="serial", dce=...)`
@@ -104,8 +105,10 @@ colour is initial-state behaviour, not a generation defect.
 ## 5. Configuration
 
 * **IOS devices**: `<RUNNINGCONFIG>` inside `<ENGINE>`, one CLI command per
-  `<LINE>`; applied on load.  Long configs work (622 lines tested).
-  See [CONFIGURATION.md](CONFIGURATION.md).
+  `<LINE>`; applied on load.  For routers configured via `ios_config=` or
+  `set_config()`, `Lab.save()` / `Lab.to_bytes()` run `sync_router_ports()` by
+  default to mirror physical port state into `<PORT><POWER>/<IP>/<SUBNET>`.
+  Long configs work (622 lines tested).  See [CONFIGURATION.md](CONFIGURATION.md).
 * **End devices**: NIC `<PORT>` fields `<IP>`, `<SUBNET>`, `<PORT_GATEWAY>`,
   `<PORT_DNS>`, `<PORT_DHCP_ENABLE>`.
 

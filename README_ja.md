@@ -32,7 +32,7 @@ $ pip install --no-deps --index-url https://aacanadaa.github.io/packet-tracer-pk
 # --index-url と --no-deps の併用で PyPI へのフォールバックを防ぎます。
 ```
 
-リリースタグ指定（例: `@v3.4.0`）、[GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) からの `.whl` ダウンロード、コンテナイメージ `ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`（`pkt_core_native` 同梱）でも利用できます。PyPI に残っている旧版 `0.4.1` はメンテナンスされていません。
+リリースタグ指定（例: `@v3.4.1`）、[GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) からの `.whl` ダウンロード、コンテナイメージ `ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`（`pkt_core_native` 同梱）でも利用できます。PyPI に残っている旧版 `0.4.1` はメンテナンスされていません。
 
 Python 3.10 以上と `pydantic` が必要です。ピュア Python による Twofish、Serpent、CAST-256 実装を内蔵しており、`pkt_core_native` または `libgcrypt` がある場合は自動的に優先使用されます。
 

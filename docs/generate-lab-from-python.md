@@ -47,9 +47,9 @@ router is already configured.
 | Place any harvested model | `add_device("2960-24TT", "SW1", x, y)` |
 | Power state | `power=False` writes `<POWER>false</POWER>` explicitly, so a stale template state cannot leak in |
 | Install a module | `add_device(..., install="HWIC-2T")` or `install_module(dev, name, bay=0)` |
-| IOS running-config | `ios_config=[...]` — written as `<RUNNINGCONFIG><LINE>` and applied when PT loads the file |
+| IOS running-config | `ios_config=[...]` — written as `<RUNNINGCONFIG><LINE>` and applied when PT loads the file; for routers configured via `ios_config=` or `set_config()`, `save()` / `to_bytes()` automatically run `sync_router_ports()` to mirror physical interface state into `<PORT><POWER>/<IP>/<SUBNET>` (`sync_ports=False` opts out) |
 | End-device addressing | `pc_ip=(ip, mask, gateway)` |
-| Copper or serial cabling | `lab.link(a, aport, b, bport)`, or `kind="serial", clock=128000` for a DCE end |
+| Copper, crossover, or serial cabling | `lab.link(a, aport, b, bport)`, `kind="crossover"` (`eCrossOver`, needed between a router port and a host/server NIC in PT 9.0.1 or between like devices), or `kind="serial", dce=..., clock=128000` |
 | Clean canvas | `prune_seed_devices()` drops the inherited seed devices, their workspace leaves and any links referencing them |
 
 Device names must be unique by default — `add_device` raises rather than silently

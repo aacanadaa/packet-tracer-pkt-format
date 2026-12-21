@@ -11,16 +11,18 @@ container images are unified under standard `v*` tags (`v2.0.0`). Earlier
 `0.3.0`–`0.4.3` library releases were tagged `sdk-v0.*` because `v1.2.0` and
 `v1.3.0` had previously been used for revisions of `SKILL.md`.
 
-## [Unreleased]
+## [3.4.1] — 2026-12-21
 
 ### Fixed
 
-- **Router ports open in the state their config says (`src/pkt_core/builder/lab.py`)**: Packet Tracer 9.0.1 brings a router interface up from `<PORT><POWER>`/`<IP>`/`<SUBNET>`, not from the `no shutdown` / `ip address` lines in `RUNNINGCONFIG`, so a router added with `ios_config=` opened with every port administratively down and no address. New `Lab.sync_router_ports()` copies each physical interface's address and shutdown state into its `<PORT>`; `save()` and `to_bytes()` run it by default (`sync_ports=False` turns it off). Only routers added with `add_device()` are touched; devices from the seed or a loaded file stay as Packet Tracer saved them. A config line naming a port the device doesn't have raises a `UserWarning`.
+- **Router ports open in the state their config says (`src/pkt_core/builder/lab.py`)**: Packet Tracer 9.0.1 brings a router interface up from `<PORT><POWER>`/`<IP>`/`<SUBNET>`, not from the `no shutdown` / `ip address` lines in `RUNNINGCONFIG`, so a router added with `ios_config=` opened with every port administratively down and no address. New `Lab.sync_router_ports()` copies each physical interface's address and shutdown state into its `<PORT>`; `save()` and `to_bytes()` run it by default (`sync_ports=False` turns it off). Only routers added with `add_device()` whose running config was explicitly set via `ios_config=` or `set_config()` are auto-synced, leaving unconfigured stock templates (and serial port `POWER=true` from `link(..., kind="serial")`) as well as seed/loaded devices untouched unless `dev_id` is passed. Existing `<IP>`/`<SUBNET>` tags on unconfigured ports of synced routers are cleared along with `POWER=false`. A config line naming a port the device doesn't have raises a `UserWarning`, and an unknown `dev_id` raises `KeyError`. (#36, #37)
+- **Router interface config parser hardening (`_config_port_states()`)**: Stops at top-level `end`, handles bare `interface` lines without raising `IndexError`, expands standard IOS abbreviations case-insensitively (`Fa0/0`, `Gi0/0`, `Se0/1/0`, `FastEthernet 0/0`, `no shut`, `shut`), supports `no ip address` and `TenGigabitEthernet`, and ignores non-address `ip address dhcp client-id ...` lines.
 
 ### Added
 
-- **Crossover cables (`Lab.link(..., kind="crossover")`)**: writes `eCopper`/`eCrossOver`. Packet Tracer 9.0.1 leaves a straight-through cable between a router port and a host or server NIC red.
-- **Tests (`tests/test_pt901_port_state.py`)**: port sync, opting out, loaded files left alone, crossover and straight-through cables, config parsing (secondary addresses, subinterfaces, `ip address dhcp`) and the wrong-port warning.
+- **Crossover cables (`Lab.link(..., kind="crossover")`)**: writes `eCopper`/`eCrossOver`. Packet Tracer 9.0.1 leaves a straight-through cable between a router port and a host or server NIC red. (#36, #37)
+- **Public export (`pkt_core.builder.PortState`)**: re-exported `PortState` from `src/pkt_core/builder/__init__.py`.
+- **Tests (`tests/test_pt901_port_state.py`)**: port sync, opting out, loaded files left alone, crossover and straight-through cables, config parsing (secondary addresses, subinterfaces, `ip address dhcp`, `dhcp client-id`, `no ip address`, abbreviations, `end`), unconfigured donor preservation, stale donor IP clearing, `set_config()` auto-sync, explicit `dev_id` sync/`KeyError`, and the wrong-port warning.
 
 ## [3.4.0] — 2026-12-18
 
