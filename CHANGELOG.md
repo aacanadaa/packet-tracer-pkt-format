@@ -11,6 +11,17 @@ container images are unified under standard `v*` tags (`v2.0.0`). Earlier
 `0.3.0`–`0.4.3` library releases were tagged `sdk-v0.*` because `v1.2.0` and
 `v1.3.0` had previously been used for revisions of `SKILL.md`.
 
+## [Unreleased]
+
+### Fixed
+
+- **Router ports open in the state their config says (`src/pkt_core/builder/lab.py`)**: Packet Tracer 9.0.1 brings a router interface up from `<PORT><POWER>`/`<IP>`/`<SUBNET>`, not from the `no shutdown` / `ip address` lines in `RUNNINGCONFIG`, so a router added with `ios_config=` opened with every port administratively down and no address. New `Lab.sync_router_ports()` copies each physical interface's address and shutdown state into its `<PORT>`; `save()` and `to_bytes()` run it by default (`sync_ports=False` turns it off). Only routers added with `add_device()` are touched; devices from the seed or a loaded file stay as Packet Tracer saved them. A config line naming a port the device doesn't have raises a `UserWarning`.
+
+### Added
+
+- **Crossover cables (`Lab.link(..., kind="crossover")`)**: writes `eCopper`/`eCrossOver`. Packet Tracer 9.0.1 leaves a straight-through cable between a router port and a host or server NIC red.
+- **Tests (`tests/test_pt901_port_state.py`)**: port sync, opting out, loaded files left alone, crossover and straight-through cables, config parsing (secondary addresses, subinterfaces, `ip address dhcp`) and the wrong-port warning.
+
 ## [3.4.0] — 2026-12-18
 
 ### Security & Hygiene

@@ -18,9 +18,13 @@ Verified capabilities
 *   pc_ip=(ip,mask,gw)                  NIC <IP>/<SUBNET>/<PORT_GATEWAY>
 * install_module(dev, module, bay=0)    fill an empty <SLOT> with a <MODULE>
 * link(a, aport, b, bport, kind=…)      copper eCopper/eStraightThrough, serial eSerial
+*   kind='crossover'                    eCopper/eCrossOver: router-to-host, switch-to-switch,
+                                        router-to-router, host-to-host
+* sync_router_ports()                   copy each added router's interface ip/mask/shutdown
+                                        state from RUNNINGCONFIG into its <PORT>; save() runs it
 * device_names()                        names in use (seed + added); see Naming below
 * prune_seed_devices()                  drop the devices inherited from the seed
-* save(path)
+* save(path, sync_ports=True)
 
 Physical placement
 ------------------
@@ -57,9 +61,10 @@ import os
 import re
 import sys
 import uuid
+import warnings
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Sequence
-from typing import NamedTuple
+from typing import NamedTuple, TypedDict
 
 from pkt_core.codec.container import decode, decode_bytes, encode, encode_bytes
 from pkt_core.resources import load_device_templates, load_network_seed
@@ -645,6 +650,67 @@ def _det_uuid(*parts: object) -> str:
 
 
 _SERIAL_PORT_TYPES: frozenset[str] = frozenset({"eSmartSerial", "eSerial"})
+
+#: Interface-name prefix -> <PORT><TYPE> values it may resolve to on a router.
+_ROUTER_PORT_TYPES: dict[str, tuple[str, ...]] = {
+    "FastEthernet": ("eCopperFastEthernet", "eFiberFastEthernet"),
+    "GigabitEthernet": ("eCopperGigabitEthernet", "eFiberGigabitEthernet"),
+    "Ethernet": ("eCopperEthernet",),
+    "Serial": ("eSerial", "eSmartSerial"),
+}
+
+
+class PortState(TypedDict):
+    """Interface state read from a router's RUNNINGCONFIG."""
+
+    ip: str
+    mask: str
+    up: bool
+
+
+def _ports_by_path(engine: ET.Element) -> dict[tuple[int, ...], ET.Element]:
+    """``{(slot, ..., port): <PORT>}`` for a device; the path is the interface number."""
+    out: dict[tuple[int, ...], ET.Element] = {}
+
+    def walk(mod: ET.Element, path: list[int]) -> None:
+        for i, p in enumerate(c for c in mod if c.tag == "PORT"):
+            out[tuple(path + [i])] = p
+        for j, slot in enumerate(c for c in mod if c.tag == "SLOT"):
+            sub = slot.find("MODULE")
+            if sub is not None:
+                walk(sub, path + [j])
+
+    top = engine.find("MODULE")
+    if top is not None:
+        walk(top, [])
+    return out
+
+
+def _config_port_states(lines: Iterator[str]) -> dict[str, PortState]:
+    """Physical-interface state from IOS config lines (subinterfaces are skipped).
+
+    An interface is up only when its block says ``no shutdown``, matching a
+    factory router, whose interfaces all start shut.
+    """
+    state: dict[str, PortState] = {}
+    cur: str | None = None
+    for line in lines:
+        if line.startswith("interface "):
+            name = line.split()[1]
+            cur = None if "." in name else name
+            if cur:
+                state.setdefault(cur, {"ip": "", "mask": "", "up": False})
+        elif not line.startswith(" "):
+            cur = None
+        elif cur:
+            w = line.split()
+            if w[:2] == ["ip", "address"] and len(w) >= 4 and "secondary" not in w:
+                state[cur]["ip"], state[cur]["mask"] = w[2], w[3]
+            elif w == ["no", "shutdown"]:
+                state[cur]["up"] = True
+            elif w == ["shutdown"]:
+                state[cur]["up"] = False
+    return state
 _BASE_SAVE_REF_ID: int = 9_900_000_000_000_000_000
 _MAX_SAVE_REF_OFFSET: int = 1_000_000_000
 _GEN_MAC_RE: re.Pattern[str] = re.compile(r"^0212\.([0-9a-fA-F]{4})\.([0-9a-fA-F]{4})$")
@@ -1373,12 +1439,16 @@ class Lab:
         clock: int = 128000,
     ) -> None:
         """Add a cable.  ``a_id``/``b_id``/``dce`` accept either ``save-ref-id:...``
-        or a device name.  ``kind='copper'`` (eCopper/eStraightThrough) or
+        or a device name.  ``kind='copper'`` (eCopper/eStraightThrough),
+        ``'crossover'`` (eCopper/eCrossOver) or
         ``'serial'`` (eSerial; pass ``dce=<device id or name of the DCE end>``).
+        Use ``'crossover'`` between like devices and for a router port cabled
+        straight to a host or server NIC: Packet Tracer 9.0.1 leaves a
+        straight-through cable there red and the link never comes up.
         For a serial link the DCE interface is given a ``clock rate``
         automatically (without it the line stays down / the cable renders red)."""
-        if kind not in ("copper", "serial"):
-            raise ValueError("kind must be 'copper' or 'serial'")
+        if kind not in ("copper", "crossover", "serial"):
+            raise ValueError("kind must be 'copper', 'crossover' or 'serial'")
         a_sid = self._resolve_device_ref(a_id)
         b_sid = self._resolve_device_ref(b_id)
         if kind == "serial":
@@ -1401,12 +1471,14 @@ class Lab:
                       ("GEO_VIEW_COLOR", "#1e59a5"), ("IS_MANAGED_IN_RACK_VIEW", "false"),
                       ("DCEDEV", dce_sid), ("DCEPORT", dport)]
         else:
+            cross = kind == "crossover"
             link_type = "eCopper"
             fields = [("LENGTH", "1"), ("FUNCTIONAL", "true"), ("FROM", a_sid), ("PORT", a_port),
                       ("TO", b_sid), ("PORT", b_port), ("FROM_DEVICE_MEM_ADDR", "1"), ("TO_DEVICE_MEM_ADDR", "2"),
                       ("FROM_PORT_MEM_ADDR", "3"), ("TO_PORT_MEM_ADDR", "4"),
-                      ("GEO_VIEW_COLOR", "#6ba72e"), ("IS_MANAGED_IN_RACK_VIEW", "false"),
-                      ("TYPE", "eStraightThrough")]
+                      ("GEO_VIEW_COLOR", "#f7990d" if cross else "#6ba72e"),
+                      ("IS_MANAGED_IN_RACK_VIEW", "false"),
+                      ("TYPE", "eCrossOver" if cross else "eStraightThrough")]
         links_el = self.net.find("LINKS")
         if links_el is None:
             links_el = ET.SubElement(self.net, "LINKS")
@@ -1591,14 +1663,84 @@ class Lab:
 
     drop_seed_devices = prune_seed_devices
 
+    def sync_router_ports(self, dev_id: str | None = None) -> dict[str, dict[str, PortState]]:
+        """Write each added router's interface state from RUNNINGCONFIG into its <PORT>.
+
+        Packet Tracer 9.0.1 opens a router interface by ``<PORT><POWER>`` and
+        ``<IP>``/``<SUBNET>``, not by the ``no shutdown`` / ``ip address`` lines in
+        RUNNINGCONFIG.  Its own saves keep the two in step, so a generated config
+        alone leaves every port administratively down with no address: red links
+        and no connected routes, while the file itself is valid.  Routing,
+        ACL, NAT and subinterface lines are applied from RUNNINGCONFIG on load,
+        so only the physical ports need this.
+
+        Only routers added with ``add_device()`` are touched by default; devices
+        that came from the seed or a loaded file are left as Packet Tracer saved
+        them.  Pass ``dev_id`` (id or name) to sync one device explicitly.
+        Every port of a synced router is set POWER=false first, then each
+        physical interface its config names gets its address and
+        ``shutdown``/``no shutdown`` state.  Port paths follow the interface
+        number: Router-PT Fa0/0 = slot 0 port 0; 2911 Se0/1/0 = slot 0, card 1,
+        port 0.  Returns ``{device name: {interface: state}}``.
+        """
+        if dev_id is not None:
+            ids = [self._resolve_device_ref(dev_id)]
+        else:
+            initial = {id(el) for el in self._initial_devs}
+            ids = [sid for sid, el in self._els.items()
+                   if id(el) not in initial and (el.findtext("ENGINE/TYPE") or "") == "Router"]
+        out: dict[str, dict[str, PortState]] = {}
+        for sid in ids:
+            eng = self._els[sid].find("ENGINE")
+            if eng is None:
+                continue
+            ports = _ports_by_path(eng)
+            state = _config_port_states(ln.text or "" for ln in eng.findall("RUNNINGCONFIG/LINE"))
+            for p in ports.values():
+                e = p.find("POWER")
+                if e is not None:
+                    e.text = "false"
+            for name, st in state.items():
+                prefix = name.rstrip("0123456789/")
+                if prefix not in _ROUTER_PORT_TYPES:
+                    continue                      # Loopback, Vlan, Tunnel...: no <PORT>
+                try:
+                    path = tuple(int(x) for x in name[len(prefix):].split("/"))
+                except ValueError:
+                    continue
+                port = ports.get(path)
+                if port is None or (port.findtext("TYPE") or "") not in _ROUTER_PORT_TYPES[prefix]:
+                    found = port.findtext("TYPE") if port is not None else "missing"
+                    warnings.warn(
+                        f"{eng.findtext('NAME')}: config names {name}, but the port at {path} "
+                        f"is {found}; its state was not synced", stacklevel=2)
+                    continue
+                for tag, val in (("POWER", "true" if st["up"] else "false"),
+                                 ("IP", st["ip"]), ("SUBNET", st["mask"])):
+                    e = port.find(tag)
+                    if e is None:
+                        e = ET.SubElement(port, tag)
+                    e.text = val
+            out[eng.findtext("NAME") or sid] = state
+        return out
+
     def to_xml(self) -> bytes:
         """Serialise the lab's inner XML document to UTF-8 bytes."""
         return ET.tostring(self.base, encoding="unicode").encode("utf-8")
 
-    def to_bytes(self, fmt: str = "pkt") -> bytes:
-        """Encode the lab into an encrypted Packet Tracer container in memory."""
+    def to_bytes(self, fmt: str = "pkt", sync_ports: bool = True) -> bytes:
+        """Encode the lab into an encrypted Packet Tracer container in memory.
+
+        ``sync_ports`` (default) first runs ``sync_router_ports()``."""
+        if sync_ports:
+            self.sync_router_ports()
         return encode_bytes(self.to_xml(), fmt)
 
-    def save(self, path: str | os.PathLike[str], fmt: str = "pkt") -> None:
-        """Write the encoded Packet Tracer file to ``path`` (default format ``"pkt"``)."""
+    def save(self, path: str | os.PathLike[str], fmt: str = "pkt", sync_ports: bool = True) -> None:
+        """Write the encoded Packet Tracer file to ``path`` (default format ``"pkt"``).
+
+        ``sync_ports`` (default) first runs ``sync_router_ports()`` so added
+        routers open with their interfaces in the state their config says."""
+        if sync_ports:
+            self.sync_router_ports()
         encode(os.fspath(path), self.to_xml(), fmt)
