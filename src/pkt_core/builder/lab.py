@@ -650,14 +650,34 @@ def _det_uuid(*parts: object) -> str:
 
 
 _SERIAL_PORT_TYPES: frozenset[str] = frozenset({"eSmartSerial", "eSerial"})
+_IPV4_LIT_RE: re.Pattern[str] = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
 
 #: Interface-name prefix -> <PORT><TYPE> values it may resolve to on a router.
 _ROUTER_PORT_TYPES: dict[str, tuple[str, ...]] = {
     "FastEthernet": ("eCopperFastEthernet", "eFiberFastEthernet"),
     "GigabitEthernet": ("eCopperGigabitEthernet", "eFiberGigabitEthernet"),
+    "TenGigabitEthernet": ("eFiberTenGigabitEthernet", "eCopperTenGigabitEthernet"),
     "Ethernet": ("eCopperEthernet",),
     "Serial": ("eSerial", "eSmartSerial"),
 }
+
+_ROUTER_IFACE_CANON: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^(?:ten(?:g(?:ig(?:abitethernet)?)?)?|te)\s*(\d.*)$", re.I), "TenGigabitEthernet"),
+    (re.compile(r"^(?:gig(?:abitethernet)?|gi)\s*(\d.*)$", re.I), "GigabitEthernet"),
+    (re.compile(r"^(?:fast(?:ethernet)?|fa)\s*(\d.*)$", re.I), "FastEthernet"),
+    (re.compile(r"^(?:eth(?:ernet)?)\s*(\d.*)$", re.I), "Ethernet"),
+    (re.compile(r"^(?:ser(?:ial)?|se)\s*(\d.*)$", re.I), "Serial"),
+)
+
+
+def _canonical_router_iface(raw: str) -> str:
+    """Expand IOS router interface abbreviations case-insensitively."""
+    s = raw.strip()
+    for pat, full in _ROUTER_IFACE_CANON:
+        m = pat.match(s)
+        if m:
+            return full + m.group(1)
+    return s
 
 
 class PortState(TypedDict):
@@ -689,28 +709,48 @@ def _ports_by_path(engine: ET.Element) -> dict[tuple[int, ...], ET.Element]:
 def _config_port_states(lines: Iterator[str]) -> dict[str, PortState]:
     """Physical-interface state from IOS config lines (subinterfaces are skipped).
 
-    An interface is up only when its block says ``no shutdown``, matching a
-    factory router, whose interfaces all start shut.
+    Stops at top-level ``end``, expands standard IOS interface abbreviations,
+    and treats an interface as up only when its block says ``no shutdown``
+    (matching a factory router, whose interfaces all start shut).
     """
     state: dict[str, PortState] = {}
     cur: str | None = None
     for line in lines:
-        if line.startswith("interface "):
-            name = line.split()[1]
-            cur = None if "." in name else name
-            if cur:
-                state.setdefault(cur, {"ip": "", "mask": "", "up": False})
-        elif not line.startswith(" "):
-            cur = None
+        if not line.startswith(" "):
+            stripped = line.strip()
+            low = stripped.lower()
+            if low == "end":
+                break
+            if low.startswith("interface ") or low == "interface":
+                parts = stripped.split(None, 1)
+                if len(parts) < 2:
+                    cur = None
+                    continue
+                name = _canonical_router_iface(parts[1])
+                cur = None if "." in name else name
+                if cur:
+                    state.setdefault(cur, {"ip": "", "mask": "", "up": False})
+            else:
+                cur = None
         elif cur:
             w = line.split()
-            if w[:2] == ["ip", "address"] and len(w) >= 4 and "secondary" not in w:
+            wl = [tok.lower() for tok in w]
+            if (
+                wl[:2] == ["ip", "address"]
+                and len(w) >= 4
+                and "secondary" not in wl
+                and _IPV4_LIT_RE.match(w[2])
+                and _IPV4_LIT_RE.match(w[3])
+            ):
                 state[cur]["ip"], state[cur]["mask"] = w[2], w[3]
-            elif w == ["no", "shutdown"]:
+            elif wl[:3] == ["no", "ip", "address"]:
+                state[cur]["ip"], state[cur]["mask"] = "", ""
+            elif len(wl) == 2 and wl[0] == "no" and "shutdown".startswith(wl[1]) and len(wl[1]) >= 4:
                 state[cur]["up"] = True
-            elif w == ["shutdown"]:
+            elif len(wl) == 1 and "shutdown".startswith(wl[0]) and len(wl[0]) >= 4:
                 state[cur]["up"] = False
     return state
+
 _BASE_SAVE_REF_ID: int = 9_900_000_000_000_000_000
 _MAX_SAVE_REF_OFFSET: int = 1_000_000_000
 _GEN_MAC_RE: re.Pattern[str] = re.compile(r"^0212\.([0-9a-fA-F]{4})\.([0-9a-fA-F]{4})$")
@@ -803,6 +843,7 @@ class Lab:
         self._rack: ET.Element = rack
 
         self._initial_devs: list[ET.Element] = list(existing)
+        self._configured_devs: set[int] = set()
         self._n: int = 0
         self._pos: int = 4
         self._mac: int = 0x2000
@@ -1188,6 +1229,7 @@ class Lab:
                 # Clear stale donor STARTUPCONFIG when replacing running config
                 for sc in list(eng.findall("STARTUPCONFIG")):
                     eng.remove(sc)
+            self._configured_devs.add(id(el))
         if startup_config is not None:
             for sc in list(eng.findall("STARTUPCONFIG")):
                 eng.remove(sc)
@@ -1346,6 +1388,8 @@ class Lab:
         cfg = ET.SubElement(eng, section)
         for line in lines:
             ET.SubElement(cfg, "LINE").text = line
+        if not startup:
+            self._configured_devs.add(id(el))
 
     def copy_running_to_startup(self, dev_id: str) -> None:
         """Copy a device's ``<RUNNINGCONFIG>`` lines into ``<STARTUPCONFIG>``."""
@@ -1608,6 +1652,7 @@ class Lab:
             self.devs.remove(el)
         if sid:
             self._els.pop(sid, None)
+        self._configured_devs.discard(id(el))
         if self._layout is not None and name:
             self._layout.forget(name)
         return (sid or None), name
@@ -1664,7 +1709,7 @@ class Lab:
     drop_seed_devices = prune_seed_devices
 
     def sync_router_ports(self, dev_id: str | None = None) -> dict[str, dict[str, PortState]]:
-        """Write each added router's interface state from RUNNINGCONFIG into its <PORT>.
+        """Write each configured added router's interface state from RUNNINGCONFIG into its <PORT>.
 
         Packet Tracer 9.0.1 opens a router interface by ``<PORT><POWER>`` and
         ``<IP>``/``<SUBNET>``, not by the ``no shutdown`` / ``ip address`` lines in
@@ -1674,21 +1719,29 @@ class Lab:
         ACL, NAT and subinterface lines are applied from RUNNINGCONFIG on load,
         so only the physical ports need this.
 
-        Only routers added with ``add_device()`` are touched by default; devices
-        that came from the seed or a loaded file are left as Packet Tracer saved
-        them.  Pass ``dev_id`` (id or name) to sync one device explicitly.
-        Every port of a synced router is set POWER=false first, then each
-        physical interface its config names gets its address and
+        By default only routers added with ``add_device()`` whose running config
+        was set via ``ios_config=`` or ``set_config()`` are touched; unconfigured
+        stock templates and devices from the seed or a loaded file are left alone.
+        Pass ``dev_id`` (id or name) to sync one device explicitly (raises
+        ``KeyError`` if not found).  Every port of a synced router is set
+        ``POWER=false`` and any existing ``<IP>``/``<SUBNET>`` text is cleared
+        first, then each physical interface its config names gets its address and
         ``shutdown``/``no shutdown`` state.  Port paths follow the interface
         number: Router-PT Fa0/0 = slot 0 port 0; 2911 Se0/1/0 = slot 0, card 1,
         port 0.  Returns ``{device name: {interface: state}}``.
         """
         if dev_id is not None:
-            ids = [self._resolve_device_ref(dev_id)]
+            sid, _el = self._require_device(dev_id)
+            ids = [sid]
         else:
             initial = {id(el) for el in self._initial_devs}
-            ids = [sid for sid, el in self._els.items()
-                   if id(el) not in initial and (el.findtext("ENGINE/TYPE") or "") == "Router"]
+            ids = [
+                sid
+                for sid, el in self._els.items()
+                if id(el) not in initial
+                and id(el) in self._configured_devs
+                and (el.findtext("ENGINE/TYPE") or "").strip().lower() == "router"
+            ]
         out: dict[str, dict[str, PortState]] = {}
         for sid in ids:
             eng = self._els[sid].find("ENGINE")
@@ -1700,6 +1753,10 @@ class Lab:
                 e = p.find("POWER")
                 if e is not None:
                     e.text = "false"
+                for tag in ("IP", "SUBNET"):
+                    ce = p.find(tag)
+                    if ce is not None and ce.text:
+                        ce.text = ""
             for name, st in state.items():
                 prefix = name.rstrip("0123456789/")
                 if prefix not in _ROUTER_PORT_TYPES:

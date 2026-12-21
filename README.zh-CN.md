@@ -32,7 +32,7 @@ $ pip install --no-deps --index-url https://aacanadaa.github.io/packet-tracer-pk
 # --index-url 配合 --no-deps 可避免回退到 PyPI 获取这两个包。
 ```
 
-也可以指定发布标签（如 `@v3.4.0`）、直接从 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 下载 `.whl`，或使用容器镜像 `ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`（已内置 `pkt_core_native`）。PyPI 上遗留的 `0.4.1` 版本已不再维护。
+也可以指定发布标签（如 `@v3.4.1`）、直接从 [GitHub Releases](https://github.com/aacanadaa/packet-tracer-pkt-format/releases) 下载 `.whl`，或使用容器镜像 `ghcr.io/aacanadaa/packet-tracer-pkt-format:latest`（已内置 `pkt_core_native`）。PyPI 上遗留的 `0.4.1` 版本已不再维护。
 
 需要 Python 3.10+ 和 `pydantic`。库内自带纯 Python 实现的 Twofish、Serpent 和 CAST-256；如果环境安装了 `pkt_core_native` 或 `libgcrypt`，会自动优先启用。
 

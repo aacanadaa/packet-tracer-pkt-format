@@ -109,3 +109,114 @@ def test_wrong_port_name_warns() -> None:
                    ios_config=["interface GigabitEthernet9/0", " no shutdown", "end"])
     with pytest.warns(UserWarning, match="GigabitEthernet9/0"):
         lab.sync_router_ports()
+
+
+def test_unconfigured_donor_routers_and_serial_links_preserved(tmp_path: Path) -> None:
+    import warnings
+
+    lab = Lab()
+    lab.prune_seed_devices()
+    lab.add_device("2811", "R2811", 100, 100)
+    lab.add_device("CGR1240", "CGR", 250, 100)
+    r1 = lab.add_device("2911", "R1", 400, 100, install="HWIC-2T")
+    r2 = lab.add_device("2911", "R2", 550, 100, install="HWIC-2T")
+    lab.link(r1, "Serial0/0/0", r2, "Serial0/0/0", kind="serial", dce=r1)
+
+    p = tmp_path / "donors.pkt"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        lab.save(p)
+    assert not caught
+
+    root = _root(p)
+    r2811_fa0 = _ports_by_path(_engine(root, "R2811"))[(0, 0)]
+    assert (r2811_fa0.findtext("POWER"), r2811_fa0.findtext("IP")) == ("true", "5.1.1.1")
+    r1_se0 = _ports_by_path(_engine(root, "R1"))[(0, 0, 0)]
+    assert r1_se0.findtext("POWER") == "true"
+
+
+def test_stale_donor_ips_cleared_on_synced_router(tmp_path: Path) -> None:
+    lab = Lab()
+    lab.prune_seed_devices()
+    lab.add_device(
+        "ISR4331",
+        "ISR",
+        200,
+        200,
+        ios_config=[
+            "interface GigabitEthernet0/0/1",
+            " ip address 10.2.2.1 255.255.255.0",
+            " no shutdown",
+            "end",
+        ],
+    )
+    p = tmp_path / "isr.pkt"
+    lab.save(p)
+    ports = _ports_by_path(_engine(_root(p), "ISR"))
+    gi0, gi1 = ports[(0, 0, 0)], ports[(0, 0, 1)]
+    assert (gi0.findtext("POWER"), gi0.findtext("IP") or "", gi0.findtext("SUBNET") or "") == (
+        "false", "", ""
+    )
+    assert (gi1.findtext("POWER"), gi1.findtext("IP"), gi1.findtext("SUBNET")) == (
+        "true", "10.2.2.1", "255.255.255.0"
+    )
+
+
+def test_set_config_enables_auto_sync_and_explicit_dev_id_sync(tmp_path: Path) -> None:
+    from pkt_core.builder import PortState
+    from pkt_core.codec.container import decode_bytes
+
+    assert PortState is not None
+
+    lab = Lab()
+    lab.prune_seed_devices()
+    lab.add_device("2911", "R1", 200, 200)
+    lab.set_config("R1", ["interface Gi0/0", " ip address 172.16.0.1 255.255.255.0", " no shut", "end"])
+    blob = lab.to_bytes("pkt")
+    ports = _ports_by_path(_engine(ET.fromstring(decode_bytes(blob).xml), "R1"))
+    assert (ports[(0, 0)].findtext("POWER"), ports[(0, 0)].findtext("IP")) == ("true", "172.16.0.1")
+
+    # Opting out via sync_ports=False leaves ports untouched
+    lab2 = Lab()
+    lab2.prune_seed_devices()
+    lab2.add_device("2911", "R", 200, 200, ios_config=CFG.copy())
+    raw_unsynced = lab2.to_bytes("pkt", sync_ports=False)
+    reloaded = Lab(seed=decode_bytes(raw_unsynced).xml)
+    reloaded.set_config("R", ["interface Fa0/0", " ip address 10.9.9.1 255.255.255.0", " no shutdown", "end"])
+    # Still a seed device, so auto-sync skips it until explicitly passed dev_id
+    reloaded.save(tmp_path / "seed_auto.pkt")
+    assert _ports_by_path(_engine(_root(tmp_path / "seed_auto.pkt"), "R"))[(0, 0)].findtext("POWER") == "false"
+    with pytest.warns(UserWarning, match="FastEthernet0/0"):
+        reloaded.sync_router_ports("R")
+    with pytest.raises(KeyError):
+        reloaded.sync_router_ports("MISSING")
+
+
+def test_config_parser_hardening() -> None:
+    st = _config_port_states(iter([
+        "interface ",
+        "interface Fa0/0",
+        " ip address 10.0.0.1 255.255.255.0",
+        " no shut",
+        "interface Gi 0/1",
+        " ip address 10.0.1.1 255.255.255.0",
+        " no ip address",
+        " no shutdown",
+        " shut",
+        "interface Se0/1/0",
+        " ip address dhcp client-id FastEthernet0/0",
+        " no shutdown",
+        "interface Loopback0",
+        " ip address 1.1.1.1 255.255.255.255",
+        "end",
+        "interface FastEthernet0/0",
+        " shutdown",
+        " ip address 192.0.2.1 255.255.255.0",
+    ]))
+    assert st == {
+        "FastEthernet0/0": {"ip": "10.0.0.1", "mask": "255.255.255.0", "up": True},
+        "GigabitEthernet0/1": {"ip": "", "mask": "", "up": False},
+        "Serial0/1/0": {"ip": "", "mask": "", "up": True},
+        "Loopback0": {"ip": "1.1.1.1", "mask": "255.255.255.255", "up": False},
+    }
+
